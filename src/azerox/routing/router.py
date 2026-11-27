@@ -1,0 +1,151 @@
+"""Unified model router with capability awareness and local/cloud fallbacks."""
+
+from __future__ import annotations
+
+from azerox.config.models import AgentRole, AzeroxConfig
+from azerox.providers.base import BaseProvider, ProviderError
+from azerox.providers.registry import ProviderRegistry
+from azerox.routing.policies import RouteDecision, RoutingRequest
+
+# Role-to-provider affinity order when multiple cloud API keys are configured.
+_ROLE_PROVIDER_AFFINITY: dict[str, tuple[str, ...]] = {
+    AgentRole.ENGINEER.value: ("anthropic", "openai", "gemini", "openrouter"),
+    AgentRole.DEBUGGER.value: ("anthropic", "openai", "gemini", "openrouter"),
+    AgentRole.RESEARCHER.value: ("gemini", "openrouter", "openai", "anthropic"),
+    AgentRole.DOCS.value: ("gemini", "anthropic", "openai", "openrouter"),
+    AgentRole.REVIEWER.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.SECURITY.value: ("anthropic", "gemini", "openai", "openrouter"),
+    AgentRole.TESTER.value: ("openai", "gemini", "anthropic", "openrouter"),
+    AgentRole.DEVOPS.value: ("openai", "openrouter", "gemini", "anthropic"),
+}
+
+
+class ModelRouter:
+    """Selects the best provider & model for an agent or task."""
+
+    def __init__(self, config: AzeroxConfig, registry: ProviderRegistry) -> None:
+        self.config = config
+        self.registry = registry
+
+    def configured_cloud_providers(self) -> list[str]:
+        """Return names of registered cloud providers that have API keys configured."""
+        ready: list[str] = []
+        for name, prov in sorted(self.registry.all_providers().items()):
+            if not prov.is_local and name != "openai_compatible" and self._provider_has_credentials(prov):
+                ready.append(name)
+        return ready
+
+    def _select_collaborative_provider(self, role_key: str, keyed_cloud: list[str]) -> str:
+        """Distribute specialized roles across multiple keyed cloud providers."""
+        primary = self.config.default_provider.lower()
+        pool = [primary] if primary in keyed_cloud else []
+        for p in keyed_cloud:
+            if p not in pool:
+                pool.append(p)
+        if not pool:
+            return primary
+
+        preferred = _ROLE_PROVIDER_AFFINITY.get(role_key, ())
+        for cand in preferred:
+            if cand in pool:
+                # Ensure reviewer/security use a different provider than engineer when possible
+                if role_key in (AgentRole.REVIEWER.value, AgentRole.SECURITY.value) and len(pool) >= 2:
+                    eng_prov = self._select_collaborative_provider(AgentRole.ENGINEER.value, keyed_cloud)
+                    if cand == eng_prov:
+                        continue
+                return cand
+
+        roles = [r.value for r in AgentRole]
+        idx = roles.index(role_key) if role_key in roles else 0
+        return pool[idx % len(pool)]
+
+    def resolve(self, request: RoutingRequest | None = None) -> RouteDecision:
+        req = request or RoutingRequest()
+        role_key = req.role.value if hasattr(req.role, "value") else str(req.role)
+        agent_cfg = self.config.agents.get(role_key)
+
+        # 1. Explicit agent override takes priority
+        if agent_cfg and (agent_cfg.provider or agent_cfg.model):
+            prov_name = (agent_cfg.provider or self.config.default_provider).lower()
+            model_name = agent_cfg.model or self._default_model_for(prov_name)
+            if self.registry.get(prov_name) is not None:
+                return RouteDecision(
+                    provider_name=prov_name,
+                    model=model_name,
+                    reason=f"agent-override:{role_key}",
+                )
+
+        # 2. Multi-provider collaboration when 2+ cloud API keys are configured
+        primary_prov = self.config.default_provider.lower()
+        primary_model = self.config.default_model
+        keyed_cloud = self.configured_cloud_providers()
+        if (
+            self.config.multi_provider_routing
+            and len(keyed_cloud) >= 2
+            and role_key not in (AgentRole.ORCHESTRATOR.value, AgentRole.PLANNER.value)
+        ):
+            collab_prov = self._select_collaborative_provider(role_key, keyed_cloud)
+            collab_model = primary_model if collab_prov == primary_prov else self._default_model_for(collab_prov)
+            return RouteDecision(
+                provider_name=collab_prov,
+                model=collab_model,
+                reason=f"multi-provider:{role_key}",
+            )
+
+        # 3. Primary configured provider/model
+        prov_obj = self.registry.get(primary_prov)
+        if prov_obj is not None and self._provider_has_credentials(prov_obj):
+            return RouteDecision(
+                provider_name=primary_prov,
+                model=primary_model,
+                reason="primary-config",
+            )
+
+        # 4. Any keyed cloud provider if primary lacks credentials
+        if keyed_cloud:
+            alt_prov = keyed_cloud[0]
+            return RouteDecision(
+                provider_name=alt_prov,
+                model=self._default_model_for(alt_prov),
+                reason="keyed-cloud-fallback",
+                is_fallback=True,
+            )
+
+        # 5. Configured fallback provider/model
+        if self.config.fallback_provider:
+            fb_prov = self.config.fallback_provider.lower()
+            fb_model = self.config.fallback_model or self._default_model_for(fb_prov)
+            if self.registry.get(fb_prov) is not None:
+                return RouteDecision(
+                    provider_name=fb_prov,
+                    model=fb_model,
+                    reason="fallback-config",
+                    is_fallback=True,
+                )
+
+        return RouteDecision(
+            provider_name=primary_prov,
+            model=primary_model,
+            reason="default",
+        )
+
+    def get_provider_and_model(self, request: RoutingRequest | None = None) -> tuple[BaseProvider, str, RouteDecision]:
+        decision = self.resolve(request)
+        provider = self.registry.get(decision.provider_name)
+        if provider is None:
+            raise ProviderError(decision.provider_name, f"Provider '{decision.provider_name}' is not registered or enabled.")
+        return provider, decision.model, decision
+
+    def _default_model_for(self, provider_name: str) -> str:
+        prov_cfg = self.config.providers.get(provider_name)
+        if prov_cfg and prov_cfg.default_model:
+            return prov_cfg.default_model
+        return self.config.default_model
+
+    @staticmethod
+    def _provider_has_credentials(provider: BaseProvider) -> bool:
+        if provider.is_local:
+            return True
+        if provider.name == "openai_compatible":
+            return True
+        return bool(provider.api_key)

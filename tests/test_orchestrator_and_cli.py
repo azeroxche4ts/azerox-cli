@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+from click.testing import CliRunner
+
+from azerox.app import AzeroxApp
+from azerox.cli import main as cli_main
+from azerox.config.models import ExecutionMode
+from azerox.tasks.persistence import StateStore
+from azerox.tasks.scheduler import TaskGraph, TaskNode, TaskScheduler, TaskStatus
+
+
+def test_sqlite_persistence_and_dag_scheduler(tmp_path: Path) -> None:
+    store = StateStore(db_path=tmp_path / "azerox.db")
+    asyncio.run(store.initialize())
+    sid = asyncio.run(store.create_session(str(tmp_path), "assisted", "ollama", "qwen3:4b"))
+    tid = asyncio.run(store.create_task(sid, "Build API", "Build FastAPI app"))
+    asyncio.run(store.record_usage(sid, tid, "engineer", "ollama", "qwen3:4b", 100, 50, 0.0))
+    usage = asyncio.run(store.get_usage_summary(sid))
+    assert usage["total_tokens"] == 150
+
+    order: list[str] = []
+
+    async def exec_node(node: TaskNode, deps: dict[str, str]) -> str:
+        order.append(node.id)
+        return f"done:{node.id}"
+
+    graph = TaskGraph(
+        [
+            TaskNode(id="a", role="researcher", title="A", description="A"),
+            TaskNode(id="b", role="engineer", title="B", description="B", dependencies=["a"]),
+            TaskNode(id="c", role="docs", title="C", description="C", dependencies=["a"]),
+        ]
+    )
+    asyncio.run(TaskScheduler(max_parallel=2).run(graph, exec_node))
+    assert order[0] == "a"
+    assert set(order[1:]) == {"b", "c"}
+    assert all(n.status == TaskStatus.DONE for n in graph.nodes.values())
+
+
+def test_orchestrator_and_slash_commands(tmp_path: Path) -> None:
+    call_count = {"n": 0}
+
+    def ollama_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+        if request.url.path == "/api/chat":
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                content = '```json\n[{"id":"t1","role":"engineer","title":"Create file","description":"Write app.py","dependencies":[],"owned_paths":["app.py"]}]\n```'
+                return httpx.Response(200, json={"message": {"content": content}, "prompt_eval_count": 10, "eval_count": 10})
+            if call_count["n"] == 2:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "content": "",
+                            "tool_calls": [{"function": {"name": "write_file", "arguments": {"path": "app.py", "content": "print('azerox')\n"}}}],
+                        },
+                        "prompt_eval_count": 10,
+                        "eval_count": 10,
+                    },
+                )
+            return httpx.Response(200, json={"message": {"content": "Created app.py."}, "prompt_eval_count": 5, "eval_count": 5})
+        return httpx.Response(404)
+
+    app = AzeroxApp(
+        workspace=tmp_path,
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        mode_override=ExecutionMode.AUTONOMOUS,
+        transport=httpx.MockTransport(ollama_handler),
+    )
+
+    async def scenario() -> None:
+        await app.initialize()
+        assert await app.handle_input("/help") is True
+        assert await app.handle_input("/init") is True
+        assert (tmp_path / ".azerox.yaml").is_file()
+        assert await app.handle_input("/agents") is True
+        assert await app.handle_input("/agents search Red-Team") is True
+        assert await app.handle_input("/agents enable 185") is True
+        assert await app.handle_input("/agents model 185 qwen3:4b") is True
+        assert await app.handle_input("/models") is True
+        assert await app.handle_input("/models local") is True
+        assert await app.handle_input("/models cloud") is True
+        assert await app.handle_input("/models other") is True
+        assert await app.handle_input("/status") is True
+        assert await app.handle_input("/security") is True
+        assert await app.handle_input("/doctor") is True
+        assert await app.handle_input("Create app.py") is True
+        assert (tmp_path / "app.py").read_text(encoding="utf-8") == "print('azerox')\n"
+        assert await app.handle_input("/diff") is True
+        assert await app.handle_input("/grep azerox") is True
+        assert await app.handle_input("/read app.py 1 5") is True
+        assert await app.handle_input("/lint") is True
+        assert await app.handle_input("/git status") is True
+        assert await app.handle_input("/export session_report.md") is True
+        assert (tmp_path / "session_report.md").is_file()
+        assert await app.handle_input("/undo") is True  # reverts export
+        assert await app.handle_input("/undo") is True  # reverts app.py
+        assert not (tmp_path / "app.py").exists()
+        assert await app.handle_input("/cost") is True
+        assert await app.handle_input("/history") is True
+        assert await app.handle_input("/mode plan") is True
+        assert app.config.execution_mode == ExecutionMode.PLAN
+        assert await app.handle_input("/theme") is True
+        assert await app.handle_input("/exit") is False
+
+    asyncio.run(scenario())
+
+
+def test_red_ui_and_completer(tmp_path: Path) -> None:
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+    from azerox.app import SLASH_COMMANDS
+    from azerox.config.models import AzeroxConfig
+    from azerox.ui.terminal import SlashCommandCompleter, TerminalUI
+
+    ui = TerminalUI()
+    ui.print_banner(AzeroxConfig(), tmp_path)
+    ui.print_step_checklist([("planner", "Plan task", "done"), ("engineer", "Write code", "running")])
+
+    comp = SlashCommandCompleter(SLASH_COMMANDS)
+    matches = [c.text for c in comp.get_completions(Document("/se"), CompleteEvent())]
+    assert "/security" in matches
+
+
+def test_agent_catalog_200_complete() -> None:
+    from azerox.agents.catalog import AGENT_CATALOG, resolve_agent_profile, search_agent_catalog
+
+    assert len(AGENT_CATALOG) == 200
+    assert AGENT_CATALOG[0].id == 1 and AGENT_CATALOG[0].name == "Simple Reflex Agent"
+    assert AGENT_CATALOG[-1].id == 200 and AGENT_CATALOG[-1].name == "Phishing Detection Agent"
+    assert resolve_agent_profile("185").name == "Authorized Red-Team Agent"
+    assert len(search_agent_catalog("Cybersecurity")) >= 1
+
+
+def test_cli_help_and_version() -> None:
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["--help"])
+    assert res.exit_code == 0
+    assert "AZEROX" in res.output

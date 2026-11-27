@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# AZEROX local state
+.azerox/
+*.db
+*.db-journal
+vault.enc
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

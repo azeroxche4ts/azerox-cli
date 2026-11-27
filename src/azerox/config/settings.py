@@ -1,0 +1,76 @@
+"""YAML settings loader, migration, and atomic persistence."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from azerox.config.models import AzeroxConfig, default_config_dir
+
+GLOBAL_CONFIG_NAME = "config.yaml"
+PROJECT_CONFIG_NAME = ".azerox.yaml"
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], val)
+        else:
+            result[key] = val
+    return result
+
+
+def migrate_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    """Migrate older config schemas forward cleanly."""
+    data = dict(raw)
+    version = int(data.get("config_version", 1))
+    if version < 1:
+        data["config_version"] = 1
+    return data
+
+
+def get_global_config_path(config_dir: Path | None = None) -> Path:
+    base = config_dir or default_config_dir()
+    return base / GLOBAL_CONFIG_NAME
+
+
+def load_config(
+    workspace: Path | None = None,
+    config_dir: Path | None = None,
+) -> AzeroxConfig:
+    """Load global config merged with optional workspace `.azerox.yaml`."""
+    merged: dict[str, Any] = {}
+    global_path = get_global_config_path(config_dir)
+    if global_path.is_file():
+        raw = yaml.safe_load(global_path.read_text(encoding="utf-8")) or {}
+        if isinstance(raw, dict):
+            merged = _deep_merge(merged, migrate_config_dict(raw))
+
+    if workspace is not None:
+        proj_path = workspace / PROJECT_CONFIG_NAME
+        if proj_path.is_file():
+            raw_proj = yaml.safe_load(proj_path.read_text(encoding="utf-8")) or {}
+            if isinstance(raw_proj, dict):
+                merged = _deep_merge(merged, migrate_config_dict(raw_proj))
+
+    return AzeroxConfig.model_validate(merged)
+
+
+def save_config(
+    config: AzeroxConfig,
+    path: Path | None = None,
+    config_dir: Path | None = None,
+) -> Path:
+    """Persist non-secret configuration atomically with restrictive permissions."""
+    target = path or get_global_config_path(config_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".yaml.tmp")
+    payload = yaml.safe_dump(config.export_safe_dict(), sort_keys=False)
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(target)
+    return target
