@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from azerox.config.models import AgentRole, AzeroxConfig
+from azerox.config.models import AgentRole, AzeroxConfig, ExecutionMode
 from azerox.providers.base import BaseProvider, ProviderError
 from azerox.providers.registry import ProviderRegistry
 from azerox.routing.policies import RouteDecision, RoutingRequest
@@ -17,6 +17,17 @@ _ROLE_PROVIDER_AFFINITY: dict[str, tuple[str, ...]] = {
     AgentRole.SECURITY.value: ("anthropic", "gemini", "openai", "openrouter"),
     AgentRole.TESTER.value: ("openai", "gemini", "anthropic", "openrouter"),
     AgentRole.DEVOPS.value: ("openai", "openrouter", "gemini", "anthropic"),
+    AgentRole.ANALYZER.value: ("gemini", "anthropic", "openai", "openrouter"),
+    AgentRole.DATA.value: ("openai", "gemini", "anthropic", "openrouter"),
+    AgentRole.SYSTEM.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.DESIGN.value: ("anthropic", "openai", "gemini", "openrouter"),
+    AgentRole.VERIFIER.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.INPUT_UNDERSTANDING.value: ("gemini", "openai", "anthropic", "openrouter"),
+    AgentRole.PROMPT_ENGINEER.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.INTENT_CLASSIFIER.value: ("gemini", "openai", "anthropic", "openrouter"),
+    AgentRole.AGGREGATOR.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.RESPONSE.value: ("openai", "anthropic", "gemini", "openrouter"),
+    AgentRole.MEMORY.value: ("gemini", "openai", "anthropic", "openrouter"),
 }
 
 
@@ -59,6 +70,46 @@ class ModelRouter:
         idx = roles.index(role_key) if role_key in roles else 0
         return pool[idx % len(pool)]
 
+    def select_for_work(self, role: AgentRole | str, task_hint: str = "") -> RouteDecision:
+        """Auto-select the best credentialed provider & model for a given role/work."""
+        role_key = role.value if hasattr(role, "value") else str(role)
+        hint_lower = task_hint.lower()
+        keyed_cloud = self.configured_cloud_providers()
+        available: list[str] = list(keyed_cloud)
+        for name, prov in sorted(self.registry.all_providers().items()):
+            if name not in available and self._provider_has_credentials(prov):
+                available.append(name)
+
+        if available:
+            if any(k in hint_lower for k in ("debug", "bug", "fix", "security", "audit", "refactor", "build")):
+                preferred = _ROLE_PROVIDER_AFFINITY.get(AgentRole.ENGINEER.value, ()) + ("groq", "ollama")
+            elif any(k in hint_lower for k in ("doc", "readme", "explain", "summarize", "research")):
+                preferred = _ROLE_PROVIDER_AFFINITY.get(AgentRole.RESEARCHER.value, ()) + ("groq", "ollama")
+            else:
+                preferred = _ROLE_PROVIDER_AFFINITY.get(role_key, ()) + ("openai", "anthropic", "gemini", "openrouter", "groq", "ollama")
+
+            for cand in preferred:
+                if cand in available:
+                    return RouteDecision(
+                        provider_name=cand,
+                        model=self._default_model_for(cand),
+                        reason=f"auto:{role_key}",
+                    )
+            chosen = available[0]
+            return RouteDecision(
+                provider_name=chosen,
+                model=self._default_model_for(chosen),
+                reason=f"auto:{role_key}",
+            )
+
+        primary_prov = self.config.default_provider.lower()
+        return RouteDecision(
+            provider_name=primary_prov,
+            model=self.config.default_model,
+            reason=f"auto-fallback:{role_key}",
+            is_fallback=True,
+        )
+
     def resolve(self, request: RoutingRequest | None = None) -> RouteDecision:
         req = request or RoutingRequest()
         role_key = req.role.value if hasattr(req.role, "value") else str(req.role)
@@ -74,6 +125,10 @@ class ModelRouter:
                     model=model_name,
                     reason=f"agent-override:{role_key}",
                 )
+
+        # 1b. AUTO mode: automatically select the best provider & model for this role/work
+        if self.config.execution_mode == ExecutionMode.AUTO:
+            return self.select_for_work(role_key)
 
         # 2. Multi-provider collaboration when 2+ cloud API keys are configured
         primary_prov = self.config.default_provider.lower()

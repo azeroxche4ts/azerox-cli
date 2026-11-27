@@ -178,33 +178,43 @@ class TerminalUI:
 
     def print_banner(self, config: AzeroxConfig, workspace: Path) -> None:
         p = self.palette
-        mode_badge = {
-            ExecutionMode.PLAN: "[bold #f39c12]PLAN[/]",
-            ExecutionMode.ASSISTED: f"[bold {p['primary']}]ASSISTED[/]",
-            ExecutionMode.AUTONOMOUS: "[bold #2ecc71]AUTONOMOUS[/]",
-        }[config.execution_mode]
 
-        header = Text()
-        header.append("▲ AZEROX", style=f"bold {p['primary']}")
-        header.append(f" v{__version__}", style=f"dim {p['accent']}")
-        header.append("  —  AI Engineering & Assistant Terminal\n", style="dim white")
-        header.append("Provider  ", style="dim")
-        header.append(f"{config.default_provider}/{config.default_model}", style="bold white")
-        header.append("   •   Agents  ", style="dim")
-        header.append(f"{len(config.enabled_agents())} active\n", style=p["accent"])
-        header.append("Workspace ", style="dim")
-        header.append(f"{workspace}", style="white")
+        brand = Text()
+        brand.append("▲ AZEROX", style=f"bold {p['primary']}")
+        brand.append(f"  v{__version__}", style=f"{p['accent']}")
+        brand.append("  ·  AI Engineering & Assistant Terminal", style="dim white")
+
+        meta = Table.grid(padding=(0, 2))
+        meta.add_column(style="dim", no_wrap=True)
+        meta.add_column()
+        meta.add_row(
+            "Provider",
+            Text.assemble(
+                (f"{config.default_provider}", "bold white"),
+                ("  |  ", "dim"),
+                ("Model : ", "dim"),
+                (f"{config.default_model}", "bold white"),
+                ("  |  ", "dim"),
+                ("Agents : ", "dim"),
+                (f"{len(config.enabled_agents())} active", p["accent"]),
+                ("  |  ", "dim"),
+                ("Theme : ", "dim"),
+                (self.theme_variant, p["accent"]),
+            ),
+        )
+        meta.add_row("Workspace", Text(str(workspace), style="white"))
+
+        body = Table.grid(expand=True)
+        body.add_row(brand)
+        body.add_row(Text(""))
+        body.add_row(meta)
 
         self.console.print(
             Panel(
-                header,
-                title=f"[bold {p['primary']}] AZEROX [/]",
-                title_align="left",
-                subtitle=f"Mode: {mode_badge}  •  /setup  •  /theme  •  /help",
-                subtitle_align="right",
+                body,
                 box=box.ROUNDED,
                 border_style=p["border"],
-                padding=(0, 2),
+                padding=(1, 2),
             )
         )
 
@@ -216,7 +226,7 @@ class TerminalUI:
                 icon = "[az.ok]✓[/]"
                 style = "dim"
             elif status == "running":
-                icon = "[az.primary]●[/]"
+                icon = "[az.primary]⟳[/]"
                 style = "bold white"
             elif status in ("failed", "cancelled"):
                 icon = "[az.err]✗[/]"
@@ -235,8 +245,11 @@ class TerminalUI:
             )
         )
 
-    def print_activity(self, role: str, message: str) -> None:
-        self.console.print(f"  [az.accent]▸ {role.lower()}[/]  [az.muted]{message}[/]")
+    def print_activity(self, role: str, message: str = "") -> None:
+        if message:
+            self.console.print(f"  [az.accent]▸ {role.lower()}[/]  [az.muted]{message}[/]")
+        else:
+            self.console.print(f"  [az.accent]▸ {role.lower()}[/]")
 
     def print_tool_event(self, tool_name: str, summary: str, ok: bool = True) -> None:
         badge = "[az.ok]✓[/]" if ok else "[az.err]✗[/]"
@@ -263,6 +276,33 @@ class TerminalUI:
                 Syntax(diff_text, "diff", theme="monokai", line_numbers=False),
                 title="[az.primary]Workspace Diff[/]",
                 border_style=self.palette["border"],
+            )
+        )
+
+    def print_file_links(self, files: list[tuple[str, Path, bool]]) -> None:
+        """Render clickable OSC 8 file:// links for created/modified files."""
+        if not files:
+            return
+        parts: list[str] = []
+        for rel_path, abs_path, is_new in files:
+            uri = abs_path.resolve().as_uri()
+            tag = "created" if is_new else "edited"
+            parts.append(f"[underline az.accent][link={uri}]{rel_path}[/link][/] [az.muted]({tag})[/]")
+        self.console.print("  [az.muted]Files:[/] " + " · ".join(parts) + "  [dim](Ctrl+Click or /open)[/]")
+
+    def print_file_preview(self, path: Path, rel_path: str, content: str) -> None:
+        """Display a syntax-highlighted file preview with a clickable file:// title link."""
+        uri = path.resolve().as_uri()
+        lexer = Syntax.guess_lexer(str(path), code=content)
+        self.console.print(
+            Panel(
+                Syntax(content, lexer, theme="monokai", line_numbers=True, word_wrap=False),
+                title=f"[az.primary][link={uri}]{rel_path}[/link][/]",
+                subtitle=f"[az.muted]{uri}[/]",
+                title_align="left",
+                box=box.ROUNDED,
+                border_style=self.palette["border"],
+                padding=(0, 1),
             )
         )
 
@@ -410,8 +450,19 @@ class TerminalUI:
         return await app.run_async()
 
     def clear(self) -> None:
-        if sys.stdout.isatty():
-            sys.stdout.write("\x1b[3J\x1b[2J\x1b[H")
+        if self.console.quiet:
+            self.console.clear()
+            return
+        try:
             sys.stdout.flush()
+        except Exception:
+            pass
+        target = sys.__stdout__ if (sys.__stdout__ is not None and sys.__stdout__.isatty()) else sys.stdout
+        if target.isatty():
+            # Home cursor, clear visible screen (2J), then erase scrollback (3J).
+            # 3J must come after 2J so terminals like VTE/GNOME Terminal don't
+            # scroll the old screen into scrollback after 3J has already run.
+            target.write("\x1b[H\x1b[2J\x1b[3J")
+            target.flush()
         else:
             self.console.clear()

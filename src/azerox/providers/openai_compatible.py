@@ -76,9 +76,30 @@ class OpenAICompatibleProvider(BaseProvider):
         resp = await self._request_with_retry("GET", "/models", headers=self._headers())
         data = resp.json()
         models: list[ModelInfo] = []
+        skip_tokens = (
+            "tts-",
+            "whisper",
+            "dall-e",
+            "gpt-image",
+            "gpt-audio",
+            "realtime",
+            "transcribe",
+            "embedding",
+            "moderation",
+            "babbage",
+            "davinci",
+            ":batch",
+            "prompt-guard",
+            "safeguard",
+            "orpheus",
+            "guard-",
+        )
         for item in data.get("data", []):
             mid = item.get("id", "")
             if not mid:
+                continue
+            low = mid.lower()
+            if any(tok in low for tok in skip_tokens):
                 continue
             models.append(
                 ModelInfo(
@@ -87,6 +108,28 @@ class OpenAICompatibleProvider(BaseProvider):
                     capabilities=self._infer_capabilities(mid),
                 )
             )
+        if self.name == "openrouter":
+            if not any(m.id == "openrouter/auto" for m in models):
+                models.insert(
+                    0,
+                    ModelInfo(
+                        id="openrouter/auto",
+                        provider=self.name,
+                        capabilities=self._infer_capabilities("openrouter/auto"),
+                    ),
+                )
+            models.sort(
+                key=lambda m: (
+                    0 if m.id == "openrouter/auto" else (1 if m.id.endswith(":free") else 2),
+                    m.id,
+                )
+            )
+        elif self.name == "openai":
+            preferred = ("gpt-4o-mini", "gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4")
+            models.sort(key=lambda m: (0 if m.id.startswith(preferred) else 1, m.id))
+        elif self.name == "groq":
+            preferred = ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/", "llama-3")
+            models.sort(key=lambda m: (0 if m.id.startswith(preferred) else 1, m.id))
         return models
 
     @staticmethod

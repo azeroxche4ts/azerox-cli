@@ -52,10 +52,17 @@ class GeminiProvider(BaseProvider):
         resp = await self._request_with_retry("GET", "/models", params={"key": key})
         data = resp.json()
         models: list[ModelInfo] = []
+        skip_tokens = ("tts", "embedding", "imagen", "image", "veo", "aqa", "robotics", "lyria")
         for item in data.get("models", []):
             raw_name = item.get("name", "")
             mid = raw_name.removeprefix("models/")
             if not mid:
+                continue
+            methods = item.get("supportedGenerationMethods")
+            if isinstance(methods, list) and "generateContent" not in methods:
+                continue
+            low = mid.lower()
+            if any(tok in low for tok in skip_tokens):
                 continue
             models.append(
                 ModelInfo(
@@ -64,12 +71,14 @@ class GeminiProvider(BaseProvider):
                     capabilities=ModelCapabilities(
                         tools=True,
                         vision=True,
-                        reasoning="pro" in mid or "2.5" in mid,
+                        reasoning="pro" in low or "2.5" in low,
                         context_window=int(item.get("inputTokenLimit") or 128_000),
                     ),
                     description=item.get("displayName", ""),
                 )
             )
+        preferred = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemma-")
+        models.sort(key=lambda m: (0 if m.id.startswith(preferred) else 1, m.id))
         return models
 
     @staticmethod

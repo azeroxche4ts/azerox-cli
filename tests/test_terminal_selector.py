@@ -56,4 +56,36 @@ def test_interactive_selectors_for_mode_provider_models_keys(tmp_path: Path) -> 
         ui.select_option = AsyncMock(return_value="list")  # type: ignore[method-assign]
         assert await app.handle_input("/keys") is True
 
+        # /models filters to the selected/active provider
+        captured_options: list[tuple[str, str, str]] = []
+
+        async def _capture_select(title, options, current=None):
+            captured_options.clear()
+            captured_options.extend(options)
+            return None
+
+        ui.select_option = _capture_select  # type: ignore[method-assign]
+        app.config.default_provider = "gemini"
+        assert await app.handle_input("/models") is True
+        assert captured_options
+        assert all(opt[0].startswith("gemini::") for opt in captured_options)
+
+        # /models <provider> filters to that specified provider
+        assert await app.handle_input("/models anthropic") is True
+        assert captured_options
+        assert all(opt[0].startswith("anthropic::") for opt in captured_options)
+
+        # /all-models lists all available models and switches provider + model on selection
+        ui.select_option = AsyncMock(return_value="anthropic::claude-3-5-sonnet-latest")  # type: ignore[method-assign]
+        assert await app.handle_input("/all-models") is True
+        assert app.config.default_provider == "anthropic"
+        assert app.config.default_model == "claude-3-5-sonnet-latest"
+
+        # /mode auto enables automatic provider & model selection per work/role
+        ui.select_option = AsyncMock(return_value="auto")  # type: ignore[method-assign]
+        assert await app.handle_input("/mode") is True
+        assert app.config.execution_mode == ExecutionMode.AUTO
+        decision = app.router.select_for_work("engineer", "fix failing unit tests")
+        assert decision.reason.startswith("auto")
+
     asyncio.run(_run())

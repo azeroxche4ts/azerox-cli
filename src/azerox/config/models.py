@@ -15,6 +15,7 @@ class ExecutionMode(StrEnum):
     PLAN = "plan"
     ASSISTED = "assisted"
     AUTONOMOUS = "autonomous"
+    AUTO = "auto"
 
 
 class AgentRole(StrEnum):
@@ -30,6 +31,17 @@ class AgentRole(StrEnum):
     SECURITY = "security"
     DOCS = "docs"
     DEVOPS = "devops"
+    ANALYZER = "analyzer"
+    INPUT_UNDERSTANDING = "input_understanding"
+    PROMPT_ENGINEER = "prompt_engineer"
+    INTENT_CLASSIFIER = "intent_classifier"
+    DATA = "data"
+    SYSTEM = "system"
+    DESIGN = "design"
+    AGGREGATOR = "aggregator"
+    VERIFIER = "verifier"
+    RESPONSE = "response"
+    MEMORY = "memory"
 
 
 DEFAULT_AGENT_DESCRIPTIONS: dict[AgentRole, str] = {
@@ -43,6 +55,17 @@ DEFAULT_AGENT_DESCRIPTIONS: dict[AgentRole, str] = {
     AgentRole.SECURITY: "Checks dependencies, insecure patterns, secrets exposure, and risky commands.",
     AgentRole.DOCS: "Creates README files, setup instructions, architecture docs, and API docs.",
     AgentRole.DEVOPS: "Handles project setup, environments, builds, and deployment preparation.",
+    AgentRole.ANALYZER: "Performs deep static, architectural, dependency, and data-flow analysis.",
+    AgentRole.INPUT_UNDERSTANDING: "Cleans raw user input and extracts goals, constraints, context, and output format.",
+    AgentRole.PROMPT_ENGINEER: "Optimizes raw commands into structured, detailed prompts without inventing requirements.",
+    AgentRole.INTENT_CLASSIFIER: "Classifies task purpose, complexity, required tools, risks, and specialist roles.",
+    AgentRole.DATA: "Handles data processing, schemas, queries, analytics, and structured transformations.",
+    AgentRole.SYSTEM: "Handles OS/shell environment, processes, networking, and system diagnostics.",
+    AgentRole.DESIGN: "Designs UI/UX, architecture diagrams, API contracts, and component structure.",
+    AgentRole.AGGREGATOR: "Collects subtask outputs, resolves conflicts, and merges deliverables.",
+    AgentRole.VERIFIER: "Independently validates correctness, tests, evidence, and requirement compliance.",
+    AgentRole.RESPONSE: "Formats the final user-friendly answer, code, report, and limitations.",
+    AgentRole.MEMORY: "Stores approved preferences, reusable knowledge, and task outcomes for future requests.",
 }
 
 
@@ -131,7 +154,7 @@ class AzeroxConfig(BaseModel):
     disabled_skills: list[str] = Field(default_factory=list)
     execution_mode: ExecutionMode = ExecutionMode.ASSISTED
     max_parallel_agents: int = Field(default=3, ge=1, le=16)
-    max_iterations: int = Field(default=8, ge=1, le=50)
+    max_iterations: int = Field(default=16, ge=1, le=50)
     command_timeout_seconds: int = Field(default=120, ge=5, le=3600)
     max_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
     token_budget: int = Field(default=250_000, ge=1000, le=50_000_000)

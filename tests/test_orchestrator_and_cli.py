@@ -140,6 +140,101 @@ def test_agent_catalog_200_complete() -> None:
     assert len(search_agent_catalog("Cybersecurity")) >= 1
 
 
+def test_execution_plan_emitted_once_with_loading_symbol(tmp_path: Path) -> None:
+    import asyncio
+    import io
+    import httpx
+    from rich.console import Console
+    from azerox.app import AzeroxApp
+    from azerox.ui.terminal import TerminalUI
+
+    buf = io.StringIO()
+    ui = TerminalUI(console=Console(file=buf, force_terminal=False))
+    ui.print_step_checklist([("researcher", "Project Schedule Planning", "running")])
+    rendered = buf.getvalue()
+    assert "Execution Plan" in rendered
+    assert "⟳" in rendered
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"content": "Schedule plan ready."}, "prompt_eval_count": 5, "eval_count": 5},
+            )
+        return httpx.Response(404)
+
+    app = AzeroxApp(
+        workspace=tmp_path,
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        ui=TerminalUI(console=Console(quiet=True)),
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def _run() -> None:
+        await app.initialize()
+        calls: list[list[tuple[str, str, str]]] = []
+        await app.orchestrator.execute_goal(
+            "plan a schedule",
+            session_id=app.session_id,
+            on_checklist=calls.append,
+        )
+        assert len(calls) == 1
+        assert calls[0][0][2] == "running"
+
+    asyncio.run(_run())
+
+
+def test_analyzer_agent_registered_and_routed() -> None:
+    from azerox.agents.roles import AnalyzerAgent, ROLE_AGENT_CLASSES
+    from azerox.config.models import AgentRole, AzeroxConfig
+
+    assert AgentRole.ANALYZER in ROLE_AGENT_CLASSES
+    assert ROLE_AGENT_CLASSES[AgentRole.ANALYZER] is AnalyzerAgent
+    cfg = AzeroxConfig()
+    assert AgentRole.ANALYZER.value in cfg.agents
+
+
+def test_prebuilt_13_stage_pipeline_roles_and_flow() -> None:
+    from azerox.agents.pipeline import MultiStagePipeline
+    from azerox.agents.roles import ROLE_AGENT_CLASSES
+    from azerox.config.models import AgentRole
+    from azerox.tasks.scheduler import TaskGraph, TaskNode, TaskStatus
+
+    for role in AgentRole:
+        if role != AgentRole.ORCHESTRATOR:
+            assert role in ROLE_AGENT_CLASSES
+
+    u = MultiStagePipeline.understand_input("Build a secure Python network monitoring app and test it")
+    assert u.constraints
+    opt = MultiStagePipeline.optimize_prompt(u, "Workspace: /tmp")
+    assert "Objective:" in opt
+    cls = MultiStagePipeline.classify_intent(u.cleaned_command)
+    assert cls.category == "security"
+    assert "engineer" in cls.recommended_roles
+    assert "security" in cls.recommended_roles
+
+    g = TaskGraph([TaskNode(id="t1", role="engineer", title="Build", description="Build", status=TaskStatus.DONE, result="ok")])
+    v = MultiStagePipeline.verify_graph(g)
+    assert v.meets_requirements is True
+
+
+def test_activity_shows_only_agent_name(tmp_path: Path) -> None:
+    import io
+    from rich.console import Console
+    from azerox.ui.terminal import TerminalUI
+
+    buf = io.StringIO()
+    ui = TerminalUI(console=Console(file=buf, force_terminal=False))
+    ui.print_activity("planner")
+    out = buf.getvalue()
+    assert "planner" in out
+    assert "Running on" not in out
+    assert "Rate limited" not in out
+
+
 def test_cli_help_and_version() -> None:
     runner = CliRunner()
     res = runner.invoke(cli_main, ["--help"])

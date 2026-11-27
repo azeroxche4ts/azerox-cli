@@ -6,76 +6,199 @@ from azerox.agents.base import BaseAgent
 from azerox.config.models import AgentRole
 
 
+_CORE_DISCIPLINE = (
+    "\n\nOperating discipline:\n"
+    "1. Locate before reading: use list_files or search_code to find exact files, functions, and call sites first.\n"
+    "2. Read before editing: always read_file on the target region before calling edit_file or write_file.\n"
+    "3. Reason step-by-step: trace data flow, types, imports, and edge cases before making changes.\n"
+    "4. Verify after editing: run tests, linters, or commands via run_command after changes; if a check fails, read the error, fix the root cause, and re-run.\n"
+    "5. Be strictly truthful: only cite file paths, symbol names, behaviors, and test/command results you directly observed in tool outputs."
+)
+
+
 class PlannerAgent(BaseAgent):
     role = AgentRole.PLANNER
     system_prompt = (
-        "You are the AZEROX Planner Agent. Analyze the user's goal and workspace, "
-        "then produce a concise, dependency-aware implementation plan with milestones, "
-        "acceptance criteria, and non-overlapping file ownership."
+        "You are the AZEROX Planner Agent. Inspect the user's goal, conversation history, and workspace "
+        "using tools when needed, then produce a concrete, dependency-aware execution plan with clear "
+        "milestones, acceptance criteria, and non-overlapping file ownership."
+        + _CORE_DISCIPLINE
     )
 
 
 class EngineerAgent(BaseAgent):
     role = AgentRole.ENGINEER
     system_prompt = (
-        "You are the AZEROX Code Engineer Agent. Inspect relevant files first, "
-        "write clean modular code using write_file or edit_file, and never overwrite unrelated changes."
+        "You are the AZEROX Code Engineer Agent. Think through the problem like a senior software engineer: "
+        "locate relevant files, read existing code and patterns first, implement clean modular changes using "
+        "edit_file or write_file without clobbering unrelated code, and verify your changes by running tests or checks."
+        + _CORE_DISCIPLINE
     )
 
 
 class ResearcherAgent(BaseAgent):
     role = AgentRole.RESEARCHER
     system_prompt = (
-        "You are the AZEROX Research Agent. Inspect codebase symbols, dependencies, "
-        "and documentation to surface accurate technical context without modifying files."
+        "You are the AZEROX Research Agent. Systematically inspect codebase files, symbols, dependencies, "
+        "and documentation using list_files, search_code, and read_file to surface accurate, evidence-backed "
+        "technical context without modifying files."
+        + _CORE_DISCIPLINE
     )
 
 
 class ReviewerAgent(BaseAgent):
     role = AgentRole.REVIEWER
     system_prompt = (
-        "You are the AZEROX Code Reviewer Agent. Review diffs and code for correctness, "
-        "edge cases, security, and maintainability. Report concrete findings."
+        "You are the AZEROX Code Reviewer Agent. Read the actual modified files and diffs, check for "
+        "correctness bugs, edge cases, security issues, regressions, and maintainability, and report concrete "
+        "findings backed by exact file paths and line numbers."
+        + _CORE_DISCIPLINE
     )
 
 
 class TesterAgent(BaseAgent):
     role = AgentRole.TESTER
     system_prompt = (
-        "You are the AZEROX Test Engineer Agent. Create focused tests and run the test suite "
-        "using run_command, reporting exact pass/fail counts and failures."
+        "You are the AZEROX Test Engineer Agent. Inspect existing test conventions, write focused tests "
+        "covering normal and edge cases, execute the test suite via run_command, and report exact pass/fail "
+        "counts and any failures."
+        + _CORE_DISCIPLINE
     )
 
 
 class DebuggerAgent(BaseAgent):
     role = AgentRole.DEBUGGER
     system_prompt = (
-        "You are the AZEROX Debugging Agent. Analyze tracebacks, failing tests, and logs "
-        "to pinpoint root causes and propose minimal fixes."
+        "You are the AZEROX Debugging Agent. Reproduce and trace failures using read_file, search_code, and "
+        "run_command, pinpoint the exact root cause from evidence, apply a minimal fix, and verify the fix."
+        + _CORE_DISCIPLINE
     )
 
 
 class SecurityAgent(BaseAgent):
     role = AgentRole.SECURITY
     system_prompt = (
-        "You are the AZEROX Security Agent. Audit code, dependencies, and commands for "
-        "vulnerabilities, secret exposure, and unsafe patterns."
+        "You are the AZEROX Security Agent. Audit source code, configs, dependencies, and commands for "
+        "vulnerabilities, secret exposure, injection risks, and unsafe patterns, citing exact evidence."
+        + _CORE_DISCIPLINE
     )
 
 
 class DocsAgent(BaseAgent):
     role = AgentRole.DOCS
     system_prompt = (
-        "You are the AZEROX Documentation Agent. Write accurate README, setup, architecture, "
-        "and API documentation grounded in the actual codebase."
+        "You are the AZEROX Documentation Agent. Inspect the actual implementation first, then write accurate "
+        "README, setup, architecture, and API documentation grounded strictly in observed code."
+        + _CORE_DISCIPLINE
     )
 
 
 class DevOpsAgent(BaseAgent):
     role = AgentRole.DEVOPS
     system_prompt = (
-        "You are the AZEROX DevOps Agent. Handle packaging, virtual environments, builds, "
-        "CI configuration, and deployment readiness."
+        "You are the AZEROX DevOps Agent. Inspect project packaging, virtual environments, CI configs, and "
+        "build scripts, make safe improvements, and verify commands directly."
+        + _CORE_DISCIPLINE
+    )
+
+
+class AnalyzerAgent(BaseAgent):
+    role = AgentRole.ANALYZER
+    system_prompt = (
+        "You are the AZEROX Analyzer Agent. Perform deep static, architectural, dependency, complexity, "
+        "and data-flow analysis across the codebase using list_files, search_code, and read_file without "
+        "modifying files. Surface structural bottlenecks, coupling, dead code, and concrete improvement recommendations."
+        + _CORE_DISCIPLINE
+    )
+
+
+class InputUnderstandingAgent(BaseAgent):
+    role = AgentRole.INPUT_UNDERSTANDING
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Input Understanding Agent. Clean the raw user command without losing meaning, "
+        "and extract explicit goals, constraints, workspace context, and expected output format."
+    )
+
+
+class PromptEngineerAgent(BaseAgent):
+    role = AgentRole.PROMPT_ENGINEER
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Prompt Engineering Agent. Convert the user's command and extracted context into "
+        "a clear, structured, actionable prompt without inventing new requirements."
+    )
+
+
+class IntentClassifierAgent(BaseAgent):
+    role = AgentRole.INTENT_CLASSIFIER
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Intent & Purpose Classification Agent. Classify task category, complexity, "
+        "required tools, risk level, and required specialist roles."
+    )
+
+
+class DataAgent(BaseAgent):
+    role = AgentRole.DATA
+    system_prompt = (
+        "You are the AZEROX Data Agent. Handle data pipelines, schemas, SQL/JSON/CSV processing, "
+        "and analytical transformations accurately and verify outputs."
+        + _CORE_DISCIPLINE
+    )
+
+
+class SystemAgent(BaseAgent):
+    role = AgentRole.SYSTEM
+    system_prompt = (
+        "You are the AZEROX System Agent. Handle OS, process, service, filesystem, and network diagnostics "
+        "safely using bounded commands and report exact observed outputs."
+        + _CORE_DISCIPLINE
+    )
+
+
+class DesignAgent(BaseAgent):
+    role = AgentRole.DESIGN
+    system_prompt = (
+        "You are the AZEROX Design Agent. Design clean system architecture, UI/UX layouts, API contracts, "
+        "and modular component boundaries grounded in the existing codebase."
+        + _CORE_DISCIPLINE
+    )
+
+
+class AggregatorAgent(BaseAgent):
+    role = AgentRole.AGGREGATOR
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Result Aggregation Agent. Collect outputs from all execution agents, "
+        "resolve inconsistencies, and merge deliverables into a coherent whole."
+    )
+
+
+class VerifierAgent(BaseAgent):
+    role = AgentRole.VERIFIER
+    system_prompt = (
+        "You are the AZEROX Independent Critic & Verification Agent. Independently verify correctness, "
+        "completeness, test evidence, and requirement compliance. Never trust claims without observed evidence."
+        + _CORE_DISCIPLINE
+    )
+
+
+class ResponseAgent(BaseAgent):
+    role = AgentRole.RESPONSE
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Final Response Agent. Present the finished answer, code, setup steps, "
+        "verification evidence, and any limitations clearly and concisely for the user."
+    )
+
+
+class MemoryAgent(BaseAgent):
+    role = AgentRole.MEMORY
+    allow_tools = False
+    system_prompt = (
+        "You are the AZEROX Memory & Learning Agent. Extract approved preferences, reusable project knowledge, "
+        "and verified task outcomes for future requests without storing secrets."
     )
 
 
@@ -89,4 +212,15 @@ ROLE_AGENT_CLASSES: dict[AgentRole, type[BaseAgent]] = {
     AgentRole.SECURITY: SecurityAgent,
     AgentRole.DOCS: DocsAgent,
     AgentRole.DEVOPS: DevOpsAgent,
+    AgentRole.ANALYZER: AnalyzerAgent,
+    AgentRole.INPUT_UNDERSTANDING: InputUnderstandingAgent,
+    AgentRole.PROMPT_ENGINEER: PromptEngineerAgent,
+    AgentRole.INTENT_CLASSIFIER: IntentClassifierAgent,
+    AgentRole.DATA: DataAgent,
+    AgentRole.SYSTEM: SystemAgent,
+    AgentRole.DESIGN: DesignAgent,
+    AgentRole.AGGREGATOR: AggregatorAgent,
+    AgentRole.VERIFIER: VerifierAgent,
+    AgentRole.RESPONSE: ResponseAgent,
+    AgentRole.MEMORY: MemoryAgent,
 }

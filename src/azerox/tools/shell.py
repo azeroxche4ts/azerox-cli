@@ -70,6 +70,14 @@ async def run_command_async(
         timed_out = True
         proc.kill()
         raw_out, raw_err = await proc.communicate()
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            proc.kill()
+            try:
+                await proc.communicate()
+            except Exception:
+                pass
+        raise
 
     duration_ms = round((time.monotonic() - start) * 1000, 1)
     truncated = len(raw_out) > max_output_bytes or len(raw_err) > max_output_bytes

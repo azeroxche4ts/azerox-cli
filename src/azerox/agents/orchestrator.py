@@ -8,14 +8,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from azerox.agents.base import ActivityCallback, AgentResult, BaseAgent
+from azerox.agents.pipeline import MultiStagePipeline
 from azerox.agents.roles import ROLE_AGENT_CLASSES
 from azerox.config.models import AgentRole, AzeroxConfig
-from azerox.providers.base import ChatMessage, ProviderRateLimitError, TokenUsage
+from azerox.providers.base import ChatMessage, ProviderError, TokenUsage
 from azerox.routing.policies import RoutingRequest
 from azerox.routing.router import ModelRouter
 from azerox.skills.manager import SkillManager
 from azerox.tasks.persistence import StateStore
-from azerox.tasks.scheduler import TaskGraph, TaskNode, TaskScheduler
+from azerox.tasks.scheduler import TaskGraph, TaskNode, TaskScheduler, TaskStatus
 from azerox.tools.toolbox import Toolbox
 from azerox.workspace.scanner import WorkspaceScanner
 
@@ -31,7 +32,14 @@ _GREETING_RE = re.compile(
 
 
 def _is_conversational_greeting(goal: str) -> bool:
-    return bool(_GREETING_RE.match(goal.strip()))
+    stripped = goal.strip()
+    if _GREETING_RE.match(stripped):
+        return True
+    words = stripped.split()
+    code_hints = (".py", ".js", ".ts", ".sh", "/", "git", "install", "fix", "build", "create", "audit", "test", "debug", "refactor")
+    if len(words) <= 2 and not any(h in stripped.lower() for h in code_hints):
+        return True
+    return False
 
 
 def _fallback_plan_for_goal(goal: str, enabled_roles: set[str]) -> list[TaskNode]:
@@ -40,7 +48,7 @@ def _fallback_plan_for_goal(goal: str, enabled_roles: set[str]) -> list[TaskNode
 
     def _pick(role: AgentRole, title: str) -> list[TaskNode]:
         chosen = role.value if role.value in enabled_roles else AgentRole.ENGINEER.value
-        return [TaskNode(id="t1", role=chosen, title=title, description=goal)]
+        return [TaskNode(id="t1", role=chosen, title=title, description=goal, max_retries=0)]
 
     build_verbs = ("implement", "create", "build", "add ", "refactor", "write code", "modify", "update ", "fix ")
     has_build_intent = any(v in lower for v in build_verbs)
@@ -53,6 +61,8 @@ def _fallback_plan_for_goal(goal: str, enabled_roles: set[str]) -> list[TaskNode
         return _pick(AgentRole.DOCS, "Handle documentation request")
     if any(k in lower for k in ("pytest", "unit test", "run test", "test suite")) and not has_build_intent:
         return _pick(AgentRole.TESTER, "Run or analyze tests")
+    if any(k in lower for k in ("analyze ", "analysis", "complexity", "dependency", "dependencies")) and not has_build_intent:
+        return _pick(AgentRole.ANALYZER, "Analyze codebase structure and dependencies")
     if any(k in lower for k in ("docker", "ci/cd", "deploy", "packaging", "install.sh", "install ", "git clone", "github.com/", "pip install")) and not has_build_intent:
         return _pick(AgentRole.DEVOPS, "Handle DevOps / installation task")
     if not has_build_intent and (
@@ -177,26 +187,33 @@ class MultiAgentOrchestrator:
             ChatMessage(role="user", content=goal),
         ]
         try:
-            try:
-                resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
-            except ProviderRateLimitError:
-                switched = False
-                for alt_name in self.router.configured_cloud_providers():
-                    if alt_name != provider.name:
-                        alt_prov = self.router.registry.get(alt_name)
-                        if alt_prov is not None:
-                            provider = alt_prov
-                            model = self.router._default_model_for(alt_name)
-                            switched = True
-                            break
-                if not switched and provider.name == "gemini" and model != "gemini-2.5-flash":
-                    model = "gemini-2.5-flash"
-                    switched = True
-                if not switched:
-                    raise
-                if on_activity:
-                    on_activity("ASSISTANT", f"Rate limited (429), switching to {provider.name}/{model}")
-                resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
+            tried: set[tuple[str, str]] = set()
+            while True:
+                tried.add((provider.name, model))
+                try:
+                    resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
+                    break
+                except ProviderError as exc:
+                    switched = False
+                    if provider.name == "gemini" and model != "gemini-2.5-flash" and (provider.name, "gemini-2.5-flash") not in tried:
+                        model = "gemini-2.5-flash"
+                        switched = True
+                    if not switched:
+                        candidates = list(self.router.configured_cloud_providers())
+                        if self.router.config.fallback_provider and self.router.config.fallback_provider not in candidates:
+                            candidates.append(self.router.config.fallback_provider)
+                        for alt_name in candidates:
+                            alt_prov = self.router.registry.get(alt_name)
+                            alt_model = self.router._default_model_for(alt_name)
+                            if alt_prov is not None and (alt_name, alt_model) not in tried:
+                                provider = alt_prov
+                                model = alt_model
+                                switched = True
+                                break
+                    if not switched:
+                        raise
+                    if on_activity:
+                        on_activity("ASSISTANT", f"Provider error ({exc}), switching to {provider.name}/{model}")
             usage = resp.usage
             self._append_history(goal, resp.content)
             if self.store is not None:
@@ -249,8 +266,22 @@ class MultiAgentOrchestrator:
             on_activity("PLANNER", "Analyzing request and planning approach")
 
         planner = self._build_agent(AgentRole.PLANNER)
+        history_ctx = ""
+        if self.history:
+            recent = self.history[-6:]
+            history_ctx = "[Recent Conversation]\n" + "\n".join(
+                f"{m.role}: {m.content[:400]}" for m in recent
+            ) + "\n\n"
+        plan_mode_note = (
+            "IMPORTANT: Active execution mode is PLAN (read-only). Do NOT schedule file modifications; "
+            "assign only read-only analysis/planning steps (e.g. 'researcher' or 'security').\n\n"
+            if self.config.execution_mode.value == "plan"
+            else ""
+        )
         plan_prompt = (
             f"{self._workspace_brief()}\n\n"
+            f"{history_ctx}"
+            f"{plan_mode_note}"
             f"User request: {goal}\n\n"
             "First analyze what the user is actually asking:\n"
             "- If it is a greeting, general/conceptual question, or non-coding request that needs no workspace changes, "
@@ -258,9 +289,11 @@ class MultiAgentOrchestrator:
             "titled to answer the question directly, OR return ```json {\"mode\": \"direct\", \"answer\": \"...\"} ```.\n"
             "- If it is a single focused task (e.g. explain code, audit security, debug error, write docs, run tests), "
             "return a 1-item JSON array for the single best role.\n"
-            "- Only use 2-5 subtasks when the user asks to build, implement, refactor, or modify multiple parts of the project.\n\n"
+            "- When the user asks to build, implement, fix, or refactor code, decompose into clear dependency-ordered "
+            "steps (e.g. inspect/research -> implement with engineer -> test/verify with tester or reviewer), up to 5 subtasks, "
+            "with specific descriptions and non-overlapping owned_paths.\n\n"
             "Return JSON inside ```json ... ``` as either {\"mode\": \"direct\", \"answer\": \"...\"} or a JSON array of objects with keys: "
-            "id, role (researcher|engineer|tester|reviewer|security|docs|devops|debugger), "
+            "id, role (researcher|analyzer|data|system|design|engineer|tester|reviewer|security|docs|devops|debugger), "
             "title, description, dependencies (list of ids), owned_paths (list of relative paths)."
         )
         self._last_direct_answer: str | None = None
@@ -289,6 +322,7 @@ class MultiAgentOrchestrator:
                                 dependencies=[str(d) for d in item.get("dependencies", [])],
                                 owned_paths=[str(p) for p in item.get("owned_paths", [])],
                                 priority=i + 1,
+                                max_retries=0,
                             )
                         )
                     return nodes
@@ -324,7 +358,13 @@ class MultiAgentOrchestrator:
                 on_activity=on_activity,
             )
 
-        nodes = await self.plan_goal(goal, on_activity=on_activity)
+        # Stages 1-4: Input -> Understanding -> Prompt Optimization -> Intent & Risk Classification
+        ws_brief = self._workspace_brief()
+        understanding = MultiStagePipeline.understand_input(goal, ws_brief)
+        classification = MultiStagePipeline.classify_intent(understanding.cleaned_command)
+        optimized_goal = MultiStagePipeline.optimize_prompt(understanding, ws_brief)
+
+        nodes = await self.plan_goal(optimized_goal, on_activity=on_activity)
         if not nodes and getattr(self, "_last_direct_answer", None):
             answer = self._last_direct_answer or ""
             self._last_direct_answer = None
@@ -338,11 +378,13 @@ class MultiAgentOrchestrator:
             )
         graph = TaskGraph(nodes)
 
-        def _emit_checklist() -> None:
-            if on_checklist is not None:
-                on_checklist([(n.role, n.title, str(n.status.value)) for n in graph.nodes.values()])
+        checklist_emitted = False
 
-        _emit_checklist()
+        def _emit_checklist() -> None:
+            nonlocal checklist_emitted
+            if on_checklist is not None and not checklist_emitted:
+                checklist_emitted = True
+                on_checklist([(n.role, n.title, str(n.status.value)) for n in graph.nodes.values()])
 
         total_usage = TokenUsage()
         results: list[AgentResult] = []
@@ -420,14 +462,27 @@ class MultiAgentOrchestrator:
         await scheduler.run(graph, _run_node)
         _emit_checklist()
 
-        all_ok = all(n.status == "done" for n in graph.nodes.values())
-        result_by_role = {r.role: r for r in results}
-        summary_lines: list[str] = []
-        for n in graph.nodes.values():
-            r = result_by_role.get(n.role)
-            prov_tag = f" • {r.provider}/{r.model}" if r is not None else ""
-            summary_lines.append(f"### {n.title} ({n.role}{prov_tag}) — {n.status.upper()}\n{n.result or n.error}")
-        final_summary = "\n\n".join(summary_lines)
+        # Stages 9-11: Result Aggregation, Independent Verification & Correction Retry
+        verification = MultiStagePipeline.verify_graph(graph)
+        if not verification.meets_requirements and verification.failed_node_ids:
+            MultiStagePipeline.emit_stage(
+                on_activity,
+                "VERIFIER",
+                f"Detected {len(verification.failed_node_ids)} failed subtask(s); running targeted retry",
+            )
+            for nid in verification.failed_node_ids:
+                node = graph.nodes.get(nid)
+                if node is not None and node.status == TaskStatus.FAILED:
+                    node.status = TaskStatus.PENDING
+                    node.error = ""
+            await scheduler.run(graph, _run_node)
+            verification = MultiStagePipeline.verify_graph(graph)
+
+        all_ok = verification.meets_requirements
+        provider_by_role = {
+            r.role: f"{r.provider}/{r.model}" for r in results
+        }
+        final_summary = MultiStagePipeline.aggregate_and_format(graph, provider_by_role, verification)
         if all_ok:
             self._append_history(goal, final_summary)
         if self.store is not None:

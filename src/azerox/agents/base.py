@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from azerox.config.models import AgentRole
-from azerox.providers.base import ChatMessage, ProviderRateLimitError, TokenUsage, ToolDefinition
+from azerox.providers.base import ChatMessage, ProviderError, TokenUsage, ToolDefinition
 from azerox.routing.policies import RoutingRequest
 from azerox.routing.router import ModelRouter
 from azerox.tools.toolbox import Toolbox
@@ -44,7 +44,7 @@ class BaseAgent:
         self,
         router: ModelRouter,
         toolbox: Toolbox,
-        max_iterations: int = 6,
+        max_iterations: int = 16,
         timeout_seconds: int = 120,
         temperature: float = 0.2,
         max_tokens: int = 4096,
@@ -80,39 +80,40 @@ class BaseAgent:
 
         async def _loop() -> AgentResult:
             nonlocal tool_count, provider, model
+            tried: set[tuple[str, str]] = set()
             for _ in range(self.max_iterations):
-                try:
-                    resp = await provider.generate(
-                        messages,
-                        model,
-                        tools=tools,
-                        temperature=self.temperature,
-                        max_tokens=self.max_tokens,
-                    )
-                except ProviderRateLimitError:
-                    switched = False
-                    for alt_name in self.router.configured_cloud_providers():
-                        if alt_name != provider.name:
-                            alt_prov = self.router.registry.get(alt_name)
-                            if alt_prov is not None:
-                                provider = alt_prov
-                                model = self.router._default_model_for(alt_name)
-                                switched = True
-                                break
-                    if not switched and provider.name == "gemini" and model != "gemini-2.5-flash":
-                        model = "gemini-2.5-flash"
-                        switched = True
-                    if not switched:
-                        raise
-                    if on_activity:
-                        on_activity(self.role.value.upper(), f"Rate limited (429), switching to {provider.name}/{model}")
-                    resp = await provider.generate(
-                        messages,
-                        model,
-                        tools=tools,
-                        temperature=self.temperature,
-                        max_tokens=self.max_tokens,
-                    )
+                while True:
+                    tried.add((provider.name, model))
+                    try:
+                        resp = await provider.generate(
+                            messages,
+                            model,
+                            tools=tools,
+                            temperature=self.temperature,
+                            max_tokens=self.max_tokens,
+                        )
+                        break
+                    except ProviderError as exc:
+                        switched = False
+                        if provider.name == "gemini" and ("gemini-2.5-flash" != model) and (provider.name, "gemini-2.5-flash") not in tried:
+                            model = "gemini-2.5-flash"
+                            switched = True
+                        if not switched:
+                            candidates = list(self.router.configured_cloud_providers())
+                            if self.router.config.fallback_provider and self.router.config.fallback_provider not in candidates:
+                                candidates.append(self.router.config.fallback_provider)
+                            for alt_name in candidates:
+                                alt_prov = self.router.registry.get(alt_name)
+                                alt_model = self.router._default_model_for(alt_name)
+                                if alt_prov is not None and (alt_name, alt_model) not in tried:
+                                    provider = alt_prov
+                                    model = alt_model
+                                    switched = True
+                                    break
+                        if not switched:
+                            raise
+                        if on_activity:
+                            on_activity(self.role.value.upper(), f"Provider error ({exc}), switching to {provider.name}/{model}")
                 total_usage.prompt_tokens += resp.usage.prompt_tokens
                 total_usage.completion_tokens += resp.usage.completion_tokens
                 total_usage.total_tokens += resp.usage.total_tokens
@@ -155,15 +156,45 @@ class BaseAgent:
                     if on_activity:
                         on_activity(self.role.value.upper(), f"Tool {tc.name}({tc.arguments})")
                     res = await self.toolbox.execute(tc.name, tc.arguments, agent_name=self.role.value)
-                    tool_text = res.output if res.ok else f"ERROR: {res.error}"
+                    tool_text = (
+                        res.output
+                        if res.ok
+                        else f"ERROR: {res.error}\nAdjust your approach or inspect the target before retrying."
+                    )
                     messages.append(
                         ChatMessage(role="tool", content=tool_text[:8000], tool_call_id=tc.id, name=tc.name)
                     )
 
+            messages.append(
+                ChatMessage(
+                    role="user",
+                    content=(
+                        "You have reached the tool iteration limit. Without calling any more tools, "
+                        "summarize what you observed, what changes you made, what checks passed or failed, "
+                        "and any remaining steps."
+                    ),
+                )
+            )
+            try:
+                final_resp = await provider.generate(
+                    messages,
+                    model,
+                    tools=None,
+                    temperature=self.temperature,
+                    max_tokens=self.max_tokens,
+                )
+                total_usage.prompt_tokens += final_resp.usage.prompt_tokens
+                total_usage.completion_tokens += final_resp.usage.completion_tokens
+                total_usage.total_tokens += final_resp.usage.total_tokens
+                total_usage.cost_usd = round(total_usage.cost_usd + final_resp.usage.cost_usd, 6)
+                final_text = final_resp.content
+            except Exception:
+                final_text = "Reached max tool iterations; returning latest state."
+
             return AgentResult(
                 role=self.role.value,
                 success=True,
-                output="Reached max tool iterations; returning latest state.",
+                output=final_text,
                 provider=provider.name,
                 model=model,
                 usage=total_usage,

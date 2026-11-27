@@ -47,14 +47,15 @@ from azerox.tools.shell import run_command_async
 from azerox.tools.toolbox import Toolbox
 from azerox.ui.key_gui import launch_key_setup_gui
 from azerox.ui.terminal import PROMPT_RED_STYLE, UI_THEMES, SlashCommandCompleter, TerminalUI
-from azerox.workspace.patches import PatchManager
+from azerox.workspace.patches import PatchManager, resolve_workspace_path
 from azerox.workspace.scanner import WorkspaceScanner, find_project_root
 
 SLASH_COMMANDS: dict[str, str] = {
     "/help": "Show available slash commands and usage",
     "/init": "Initialize .azerox.yaml in the workspace and scan the project",
     "/status": "Show active provider, model, mode, agents, and workspace status",
-    "/models": "Show MODELS (LOCAL MODEL, API CLOUD, OTHER PROVIDER) or switch model",
+    "/models": "Show models for active provider or switch model (/models [<provider>|all])",
+    "/all-models": "List and select from all available models across all providers",
     "/provider": "List providers or switch active provider (/provider <name>)",
     "/keys": "Manage API keys (/keys gui|add|list|test|remove)",
     "/setup": "Open graphical API key & provider setup window",
@@ -83,10 +84,11 @@ SLASH_COMMANDS: dict[str, str] = {
     "/history": "Show recent AZEROX sessions",
     "/resume": "Resume a previous session (/resume <session_id>)",
     "/undo": "Revert the most recent recorded file edit",
+    "/open": "Open or preview a file inside the terminal (/open [path] | --edit [path])",
     "/config": "Inspect or update config (/config mode <plan|assisted|autonomous> | save)",
     "/theme": "Select or switch the active UI color theme",
     "/doctor": "Run environment, provider, and vault diagnostics",
-    "/clear": "Clear the terminal screen",
+    "/clear": "Stop all tasks, clear conversation, and start a new one",
     "/exit": "Exit AZEROX",
 }
 
@@ -155,6 +157,10 @@ class AzeroxApp:
             config_dir=self.config_dir,
         )
         self.session_id: str = "default"
+        self._task_queue: asyncio.Queue[str] | None = None
+        self._current_run_task: asyncio.Task[None] | None = None
+        self._active_tasks: set[asyncio.Task[object]] = set()
+        self._clearing: bool = False
         self.orchestrator = MultiAgentOrchestrator(
             config=self.config,
             router=self.router,
@@ -198,7 +204,7 @@ class AzeroxApp:
                     ["Alt+M | Shift+Tab", "Cycle execution mode (plan → assisted → autonomous)"],
                     ["Ctrl+T", "Open UI color theme selector"],
                     ["Ctrl+K", "Open API keys manager"],
-                    ["Ctrl+L | /clear", "Clear screen and redraw banner"],
+                    ["Ctrl+L | /clear", "Stop all tasks, clear conversation, and start a new one"],
                     ["/", "Open interactive slash command menu"],
                     ["Ctrl+C", "Abort active task (press twice within 2s to exit)"],
                     ["Ctrl+D", "Exit AZEROX"],
@@ -215,9 +221,49 @@ class AzeroxApp:
         await self.run_prompt(text)
         return True
 
+    async def stop_all_tasks(self) -> int:
+        """Cancel all running tasks and drain any queued prompts. Returns count stopped."""
+        stopped = 0
+        self._clearing = True
+        try:
+            if self._task_queue is not None:
+                while not self._task_queue.empty():
+                    try:
+                        self._task_queue.get_nowait()
+                        self._task_queue.task_done()
+                        stopped += 1
+                    except asyncio.QueueEmpty:
+                        break
+
+            to_cancel: list[asyncio.Task[object]] = []
+            if self._current_run_task is not None and not self._current_run_task.done():
+                to_cancel.append(self._current_run_task)
+            for task in list(self._active_tasks):
+                if not task.done() and task not in to_cancel:
+                    to_cancel.append(task)
+
+            for task in to_cancel:
+                task.cancel()
+                stopped += 1
+
+            if to_cancel:
+                await asyncio.gather(*to_cancel, return_exceptions=True)
+        finally:
+            self._clearing = False
+        return stopped
+
     async def run_prompt(self, prompt: str) -> None:
         start = time.monotonic()
         last_checklist: list[tuple[str, str, str]] = []
+        last_activity_role: str | None = None
+
+        def _on_activity(role: str, _message: str) -> None:
+            nonlocal last_activity_role
+            norm = role.strip().lower()
+            if not norm or norm == last_activity_role:
+                return
+            last_activity_role = norm
+            self.ui.print_activity(norm)
 
         def _on_checklist(steps: list[tuple[str, str, str]]) -> None:
             nonlocal last_checklist
@@ -225,15 +271,17 @@ class AzeroxApp:
                 last_checklist = list(steps)
                 self.ui.print_step_checklist(steps)
 
+        patches_before = len(self.patches.history)
         loop = asyncio.get_running_loop()
         active_task = asyncio.create_task(
             self.orchestrator.execute_goal(
                 prompt,
                 session_id=self.session_id,
-                on_activity=self.ui.print_activity,
+                on_activity=_on_activity,
                 on_checklist=_on_checklist,
             )
         )
+        self._active_tasks.add(active_task)
         sigint_installed = False
         old_termios = None
         stdin_fd: int | None = None
@@ -255,9 +303,17 @@ class AzeroxApp:
         try:
             report = await active_task
         except (asyncio.CancelledError, KeyboardInterrupt):
-            self.ui.print_info("Task aborted (Ctrl+C).")
+            if not active_task.done():
+                active_task.cancel()
+                try:
+                    await active_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if not self._clearing:
+                self.ui.print_info("Task aborted (Ctrl+C).")
             return
         finally:
+            self._active_tasks.discard(active_task)
             if old_termios is not None and stdin_fd is not None:
                 try:
                     termios.tcsetattr(stdin_fd, termios.TCSANOW, old_termios)
@@ -272,6 +328,12 @@ class AzeroxApp:
         elapsed = round(time.monotonic() - start, 2)
         title = f"AZEROX • {elapsed}s" if report.success else f"AZEROX • FAILED ({elapsed}s)"
         self.ui.print_markdown(title, report.summary)
+        seen_paths: dict[str, tuple[str, Path, bool]] = {}
+        for ch in self.patches.history[patches_before:]:
+            if ch.rel_path not in seen_paths:
+                seen_paths[ch.rel_path] = (ch.rel_path, ch.path, ch.previous_content is None)
+        if seen_paths:
+            self.ui.print_file_links(list(seen_paths.values()))
         self.ui.console.print(
             f"  [az.muted]{report.total_usage.total_tokens} tokens • "
             f"${report.total_usage.cost_usd:.4f} • {report.task_id}[/]"
@@ -287,8 +349,32 @@ class AzeroxApp:
             return False
 
         if cmd == "/clear":
+            stopped = await self.stop_all_tasks()
+            self.orchestrator.clear_history()
+            self.approvals.pending.clear()
+            try:
+                self.session_id = await self.store.create_session(
+                    str(self.workspace),
+                    self.config.execution_mode.value,
+                    self.config.default_provider,
+                    self.config.default_model,
+                )
+            except Exception:
+                await self.store.initialize()
+                self.session_id = await self.store.create_session(
+                    str(self.workspace),
+                    self.config.execution_mode.value,
+                    self.config.default_provider,
+                    self.config.default_model,
+                )
             self.ui.clear()
             self.ui.print_banner(self.config, self.workspace)
+            if stopped:
+                self.ui.print_info(
+                    f"Stopped {stopped} task(s), cleared conversation, and started new session {self.session_id}."
+                )
+            else:
+                self.ui.print_info(f"Cleared conversation and started new session {self.session_id}.")
             return True
 
         if cmd == "/help":
@@ -380,6 +466,10 @@ class AzeroxApp:
             await self._handle_models(args)
             return True
 
+        if cmd == "/all-models":
+            await self._handle_models(["all"])
+            return True
+
         if cmd == "/keys":
             await self._handle_keys(args)
             return True
@@ -434,6 +524,11 @@ class AzeroxApp:
                         "AUTONOMOUS",
                         "Executes bounded tasks automatically (confirms critical)",
                     ),
+                    (
+                        ExecutionMode.AUTO.value,
+                        "AUTO",
+                        "Auto-selects best provider & model for each task/role",
+                    ),
                 ]
                 selected = await self.ui.select_option(
                     "Select Execution Mode",
@@ -442,16 +537,20 @@ class AzeroxApp:
                 )
                 if selected is None:
                     self.ui.print_info(
-                        f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous>"
+                        f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous|auto>"
                     )
                     return True
                 args = [selected]
-            elif args[0].lower() not in ("plan", "assisted", "autonomous"):
-                self.ui.print_info(f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous>")
+            elif args[0].lower() not in ("plan", "assisted", "autonomous", "auto"):
+                self.ui.print_info(f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous|auto>")
                 return True
             self.config.execution_mode = ExecutionMode(args[0].lower())
             self._refresh_gateway()
-            self.ui.print_info(f"Execution mode set to {self.config.execution_mode.value.upper()}")
+            save_config(self.config, config_dir=self.config_dir)
+            if self.config.execution_mode == ExecutionMode.AUTO:
+                self.ui.print_info("Execution mode set to AUTO (auto-selecting best provider & model per task).")
+            else:
+                self.ui.print_info(f"Execution mode set to {self.config.execution_mode.value.upper()}")
             return True
 
         if cmd == "/theme":
@@ -691,6 +790,10 @@ class AzeroxApp:
                 self.ui.print_info(f"Reverted changes to {reverted.rel_path}")
             return True
 
+        if cmd == "/open":
+            await self._handle_open(args)
+            return True
+
         if cmd == "/config":
             if not args:
                 self.ui.print_markdown("Active Config", f"```json\n{self.config.model_dump_json(indent=2)}\n```")
@@ -733,14 +836,25 @@ class AzeroxApp:
             return
 
         selected_cat: ProviderCategory | None = None
+        target_provider: str | None = None
+        show_all = False
         if args:
             arg0 = args[0].lower()
-            if arg0 in category_aliases:
+            if arg0 in ("all", "--all"):
+                show_all = True
+            elif arg0 in category_aliases:
                 selected_cat = category_aliases[arg0]
+            elif self.registry.get(arg0) is not None:
+                target_provider = arg0
             elif not arg0.startswith("--"):
                 self.config.default_model = args[0]
+                self._refresh_gateway()
+                save_config(self.config, config_dir=self.config_dir)
+                self._redraw_top_banner()
                 self.ui.print_info(f"Default model set to {self.config.default_model}")
                 return
+        elif self.registry.get(self.config.default_provider) is not None:
+            target_provider = self.config.default_provider
 
         ordered_categories = (
             [selected_cat]
@@ -748,16 +862,22 @@ class AzeroxApp:
             else [ProviderCategory.LOCAL_MODEL, ProviderCategory.API_CLOUD, ProviderCategory.OTHER_PROVIDER]
         )
 
-        # Build categorized MODELS rows across all configured providers
+        # Build categorized MODELS rows for the specified/active provider (or all if requested)
         cat_rows: dict[ProviderCategory, list[list[str]]] = {c: [] for c in ordered_categories}
         model_options: list[tuple[str, str, str]] = []
-        for name, prov in sorted(self.registry.all_providers().items()):
-            if prov.category not in cat_rows:
+        providers_iter = (
+            [(target_provider, self.registry.get(target_provider))]
+            if target_provider is not None and self.registry.get(target_provider) is not None
+            else sorted(self.registry.all_providers().items())
+        )
+        max_per_provider = 50 if target_provider is not None else 12
+        for name, prov in providers_iter:
+            if prov is None or prov.category not in cat_rows:
                 continue
             prov_cfg = self.config.providers.get(name)
             try:
                 discovered = await prov.list_models()
-                for m in discovered[:12]:
+                for m in discovered[:max_per_provider]:
                     active = "*" if (name == self.config.default_provider and m.id == self.config.default_model) else ""
                     model_options.append(
                         (
@@ -792,10 +912,15 @@ class AzeroxApp:
                     [active, name, fallback_id, "-", "-", "-", "configured (offline/no key)"]
                 )
 
-        if not args and model_options:
+        if (not args or target_provider is not None or show_all) and model_options:
             current_key = f"{self.config.default_provider}::{self.config.default_model}"
+            title = (
+                f"Select Model ({target_provider})"
+                if target_provider
+                else ("Select Model (All Providers)" if show_all else "Select Model")
+            )
             selected = await self.ui.select_option(
-                "Select Model",
+                title,
                 model_options,
                 current=current_key,
             )
@@ -810,7 +935,7 @@ class AzeroxApp:
                 return
 
         # Also include disabled/other providers like openai_compatible if not yet registered
-        if ProviderCategory.OTHER_PROVIDER in cat_rows and not cat_rows[ProviderCategory.OTHER_PROVIDER]:
+        if target_provider is None and ProviderCategory.OTHER_PROVIDER in cat_rows and not cat_rows[ProviderCategory.OTHER_PROVIDER]:
             compat = self.config.providers.get("openai_compatible")
             if compat:
                 cat_rows[ProviderCategory.OTHER_PROVIDER].append(
@@ -819,8 +944,10 @@ class AzeroxApp:
 
         for cat in ordered_categories:
             rows = cat_rows.get(cat, [])
+            if target_provider is not None and not rows:
+                continue
             self.ui.print_table(
-                f"MODELS -> {cat.value}",
+                f"MODELS -> {target_provider or cat.value}",
                 ["Active", "Provider", "Model ID", "Tools", "Vision", "Context", "Status"],
                 rows or [["", "-", "-", "-", "-", "-", "No providers"]],
             )
@@ -1066,6 +1193,75 @@ class AzeroxApp:
         self.ui.print_error(
             "Usage: /agents | /agents catalog | /agents search <q> | /agents enable|disable <id|role> | /agents model <id|role> <model> | /agents run <id|slug> <prompt>"
         )
+
+    async def _handle_open(self, args: list[str]) -> None:
+        import os
+        import subprocess
+
+        edit_mode = False
+        ext_mode = False
+        path_parts: list[str] = []
+        for a in args:
+            if a in ("--edit", "-e"):
+                edit_mode = True
+            elif a in ("--ext", "--external"):
+                ext_mode = True
+            else:
+                path_parts.append(a)
+
+        raw_target = " ".join(path_parts).strip()
+        if not raw_target:
+            options: list[tuple[str, str, str]] = []
+            seen: set[str] = set()
+            for ch in reversed(self.patches.history):
+                if ch.rel_path not in seen and ch.path.is_file():
+                    seen.add(ch.rel_path)
+                    tag = "created" if ch.previous_content is None else "edited"
+                    options.append((ch.rel_path, ch.rel_path, f"{tag} in this session"))
+            if not options:
+                for p in sorted(self.scanner.iter_files())[:30]:
+                    rel = str(p.relative_to(self.workspace.resolve()))
+                    if rel not in seen:
+                        seen.add(rel)
+                        options.append((rel, rel, "workspace file"))
+            if not options:
+                self.ui.print_info("No files found to open.")
+                return
+            selected = await self.ui.select_option("Open File in Terminal", options)
+            if not selected:
+                return
+            raw_target = selected
+
+        try:
+            target = resolve_workspace_path(self.workspace, raw_target)
+        except Exception as exc:
+            self.ui.print_error(str(exc))
+            return
+
+        if not target.is_file():
+            self.ui.print_error(f"File not found: {raw_target}")
+            return
+
+        rel = str(target.relative_to(self.workspace.resolve()))
+        if edit_mode:
+            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or shutil.which("nano") or shutil.which("vi")
+            if not editor:
+                self.ui.print_error("No terminal editor found ($EDITOR, nano, or vi).")
+                return
+            subprocess.run([editor, str(target)], check=False)
+            return
+
+        if ext_mode:
+            opener = shutil.which("xdg-open") or shutil.which("open")
+            if not opener:
+                self.ui.print_error("No external opener found (xdg-open or open).")
+                return
+            subprocess.Popen([opener, str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.ui.print_info(f"Opened {rel} externally.")
+            return
+
+        content = target.read_text(encoding="utf-8", errors="replace")
+        self.ui.print_file_preview(target, rel, content)
 
     async def _handle_skills(self, args: list[str]) -> None:
         if not args:
@@ -1401,7 +1597,7 @@ class AzeroxApp:
         @kb.add("s-tab")
         @kb.add("escape", "m")
         def _cycle_mode(event) -> None:
-            order = [ExecutionMode.PLAN, ExecutionMode.ASSISTED, ExecutionMode.AUTONOMOUS]
+            order = [ExecutionMode.PLAN, ExecutionMode.ASSISTED, ExecutionMode.AUTONOMOUS, ExecutionMode.AUTO]
             next_mode = order[(order.index(self.config.execution_mode) + 1) % len(order)]
             self.config.execution_mode = next_mode
             self._refresh_gateway()
@@ -1432,7 +1628,8 @@ class AzeroxApp:
         )
 
         task_queue: asyncio.Queue[str] = asyncio.Queue()
-        current_run_task: asyncio.Task[None] | None = None
+        self._task_queue = task_queue
+        self._current_run_task = None
 
         def _refresh_toolbar() -> None:
             try:
@@ -1441,24 +1638,26 @@ class AzeroxApp:
                 pass
 
         async def _task_worker() -> None:
-            nonlocal current_run_task
             while True:
                 prompt_text = await task_queue.get()
                 try:
-                    current_run_task = asyncio.create_task(self.run_prompt(prompt_text))
+                    self._current_run_task = asyncio.create_task(self.run_prompt(prompt_text))
                     _refresh_toolbar()
-                    await current_run_task
+                    await self._current_run_task
                 except asyncio.CancelledError:
                     pass
                 finally:
-                    current_run_task = None
+                    self._current_run_task = None
                     task_queue.task_done()
                     _refresh_toolbar()
 
+        def _term_cols() -> int:
+            return max(40, shutil.get_terminal_size((80, 24)).columns - 1)
+
         def _toolbar() -> HTML:
-            cols = max(40, shutil.get_terminal_size((80, 24)).columns)
+            cols = _term_cols()
             rule = "─" * cols
-            running = current_run_task is not None and not current_run_task.done()
+            running = self._current_run_task is not None and not self._current_run_task.done()
             queued_n = task_queue.qsize()
             if running:
                 status_suffix = f" · running ({queued_n} queued)" if queued_n else " · running"
@@ -1480,7 +1679,7 @@ class AzeroxApp:
         try:
             with patch_stdout(raw=True):
                 while True:
-                    cols = max(40, shutil.get_terminal_size((80, 24)).columns)
+                    cols = _term_cols()
                     self.ui.console.print(f"[dim {self.ui.palette['border']}]{'─' * cols}[/]")
                     try:
                         user_text = await session.prompt_async(
@@ -1492,8 +1691,8 @@ class AzeroxApp:
                         self.ui.print_info("\nExiting AZEROX.")
                         break
                     except KeyboardInterrupt:
-                        if current_run_task is not None and not current_run_task.done():
-                            current_run_task.cancel()
+                        if self._current_run_task is not None and not self._current_run_task.done():
+                            self._current_run_task.cancel()
                             continue
                         now = time.monotonic()
                         if last_sigint_at is not None and (now - last_sigint_at) <= 2.0:
@@ -1512,15 +1711,16 @@ class AzeroxApp:
                         if not should_continue:
                             break
                     else:
-                        if current_run_task is not None and not current_run_task.done():
+                        if self._current_run_task is not None and not self._current_run_task.done():
                             pos = task_queue.qsize() + 1
                             preview = stripped[:60] + ("..." if len(stripped) > 60 else "")
                             self.ui.print_info(f"Queued task (#{pos}): {preview}")
                         await task_queue.put(stripped)
                         _refresh_toolbar()
         finally:
-            if current_run_task is not None and not current_run_task.done():
-                current_run_task.cancel()
+            await self.stop_all_tasks()
+            self._current_run_task = None
+            self._task_queue = None
             worker_task.cancel()
             try:
                 await worker_task

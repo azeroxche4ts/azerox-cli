@@ -55,7 +55,7 @@ azerox /skills list
 - **`Alt+M` / `Shift+Tab`** — Cycle execution mode (`plan` → `assisted` → `autonomous`).
 - **`Ctrl+T`** — Open UI color theme selector (`crimson`, `cyan`, `emerald`, `amber`, `violet`, `ocean`).
 - **`Ctrl+K`** — Open API keys manager.
-- **`Ctrl+L` / `/clear`** — Clear screen & scrollback and redraw banner.
+- **`Ctrl+L` / `/clear`** — Clear conversation and start a new one (clears screen & scrollback and redraws banner).
 - **`Ctrl+C`** — Single press aborts active task; double press within 2s exits.
 - **Concurrent Task Queue** — Keep typing your next task or slash command while a task runs in the background.
 - **Multi-Turn Memory** — Follow-up prompts retain recent conversation context.

@@ -48,11 +48,11 @@ class ApprovalManager:
             self.pending.append(request)
             return False, f"Critical action requires explicit confirmation: {request.details or request.target}"
 
-        if self.mode == ExecutionMode.AUTONOMOUS:
+        if self.mode in (ExecutionMode.AUTONOMOUS, ExecutionMode.AUTO):
             if request.risk == RiskLevel.HIGH and self.callback is not None:
                 ok = self.callback(request)
                 return ok, "User confirmed high-risk action" if ok else "User rejected high-risk action"
-            return True, "Approved in autonomous mode"
+            return True, f"Approved in {self.mode.value} mode"
 
         # ASSISTED mode
         if request.risk in (RiskLevel.MEDIUM, RiskLevel.HIGH) and self.require_approval_for_mutations:
