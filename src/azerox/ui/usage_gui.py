@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import csv
 import io
 import json
@@ -14,6 +15,16 @@ from azerox.config.models import AzeroxConfig
 from azerox.tasks.persistence import StateStore
 from azerox.ui.key_gui import classify_provider_tier
 from azerox.ui.terminal import UI_THEMES
+
+
+def _run_async(coro: Any) -> Any:
+    """Run an async StateStore coroutine safely even when an event loop is active."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def _since_iso_for(period: str) -> str | None:
@@ -188,7 +199,7 @@ def launch_usage_tokens_gui(
         period_btns[pk] = pb
 
     def _export_usage(fmt: str) -> None:
-        records = asyncio.run(store.list_usage_history(limit=2000, since_iso=_since_iso_for(tab_state["period"])))
+        records = _run_async(store.list_usage_history(limit=2000, since_iso=_since_iso_for(tab_state["period"])))
         default_dir = str(workspace) if workspace else str(Path.home())
         path = filedialog.asksaveasfilename(
             parent=root,
@@ -229,7 +240,7 @@ def launch_usage_tokens_gui(
     def _reset_session_usage() -> None:
         if not messagebox.askyesno("Reset Session Usage?", f"Clear usage records for session {session_id}?", parent=root):
             return
-        asyncio.run(store.reset_usage(session_id))
+        _run_async(store.reset_usage(session_id))
         _load_usage()
 
     tk.Button(u_bar, text="Export JSON", command=lambda: _export_usage("json"), **btn_opts).pack(side=tk.RIGHT, padx=(6, 0))
@@ -299,10 +310,10 @@ def launch_usage_tokens_gui(
 
     def _load_usage() -> None:
         since_iso = _since_iso_for(tab_state["period"])
-        ov = asyncio.run(store.get_usage_summary(None, since_iso=since_iso))
-        by_ai = asyncio.run(store.get_usage_by_provider(None, since_iso=since_iso))
-        by_ag = asyncio.run(store.get_usage_by_agent(None, since_iso=since_iso))
-        hist = asyncio.run(store.list_usage_history(limit=30, since_iso=since_iso))
+        ov = _run_async(store.get_usage_summary(None, since_iso=since_iso))
+        by_ai = _run_async(store.get_usage_by_provider(None, since_iso=since_iso))
+        by_ag = _run_async(store.get_usage_by_agent(None, since_iso=since_iso))
+        hist = _run_async(store.list_usage_history(limit=30, since_iso=since_iso))
 
         u_tot_var.set(f"{ov['total_tokens']:,}")
         u_cost_var.set(f"${ov['cost_usd']:.4f}")
@@ -414,8 +425,8 @@ def launch_usage_tokens_gui(
 
     def _load_tokens() -> None:
         ctx_window = 32768
-        sess = asyncio.run(store.get_usage_summary(session_id))
-        hist = asyncio.run(store.list_usage_history(limit=25, session_id=session_id))
+        sess = _run_async(store.get_usage_summary(session_id))
+        hist = _run_async(store.list_usage_history(limit=25, session_id=session_id))
         t_in_var.set(f"{sess['prompt_tokens']:,}")
         t_out_var.set(f"{sess['completion_tokens']:,}")
         t_tot_var.set(f"{sess['total_tokens']:,}")

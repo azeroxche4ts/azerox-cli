@@ -88,3 +88,15 @@ def test_usage_and_tokens_gui_invoked(tmp_path: Path) -> None:
             assert mocked.call_args_list[1].kwargs["initial_tab"] == "tokens"
 
     asyncio.run(_run())
+
+
+def test_run_async_helper_works_inside_running_event_loop(tmp_path: Path) -> None:
+    from azerox.ui.usage_gui import _run_async
+
+    async def _run() -> None:
+        store = StateStore(db_path=tmp_path / "azerox.db")
+        await store.initialize()
+        ov = _run_async(store.get_usage_summary(None))
+        assert ov["total_tokens"] == 0
+
+    asyncio.run(_run())
