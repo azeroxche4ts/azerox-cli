@@ -1,4 +1,4 @@
-"""Graphical AI Provider Vault & Key Setup for AZEROX (Tkinter), themed by active AZEROX theme."""
+"""Master-detail Graphical AI Provider Vault for AZEROX (Tkinter), themed by active AZEROX theme."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from azerox.config.models import AzeroxConfig, ProviderConfig
-from azerox.config.secrets import CUSTOM_PROVIDER_PRESETS, PROVIDER_ENV_VARS, SecretVault, mask_secret
+from azerox.config.secrets import CUSTOM_PROVIDER_PRESETS, SecretVault, mask_secret
 from azerox.config.settings import save_config
 from azerox.providers.registry import build_registry
 from azerox.ui.terminal import UI_THEMES
@@ -27,22 +27,27 @@ PAID_PROVIDER_IDS: frozenset[str] = frozenset(
 )
 FREE_PROVIDER_IDS: frozenset[str] = frozenset({"gemini", "openrouter", "groq", "cerebras", "nvidia"})
 
-_PROVIDER_CATALOG: tuple[dict[str, str], ...] = (
-    # Paid cloud APIs
-    {"id": "openai", "name": "OpenAI", "group": "paid", "icon": "◎", "desc": "GPT models for general reasoning, coding and tool use.", "url": "https://api.openai.com/v1", "model": "gpt-4o-mini", "env": "OPENAI_API_KEY"},
-    {"id": "anthropic", "name": "Anthropic Claude", "group": "paid", "icon": "✳", "desc": "Claude models for coding, analysis and long-context work.", "url": "https://api.anthropic.com", "model": "claude-3-5-sonnet-latest", "env": "ANTHROPIC_API_KEY"},
-    {"id": "deepseek", "name": "DeepSeek", "group": "paid", "icon": "DS", "desc": "Cost-conscious models for coding and reasoning.", "url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "env": "DEEPSEEK_API_KEY"},
-    {"id": "mistral", "name": "Mistral AI", "group": "paid", "icon": "M", "desc": "Fast multilingual and code-capable cloud models.", "url": "https://api.mistral.ai/v1", "model": "mistral-small-latest", "env": "MISTRAL_API_KEY"},
-    {"id": "xai", "name": "xAI", "group": "paid", "icon": "x", "desc": "Grok models through the xAI API.", "url": "https://api.x.ai/v1", "model": "grok-2-latest", "env": "XAI_API_KEY"},
-    {"id": "together", "name": "Together AI", "group": "paid", "icon": "T", "desc": "Hosted open models with a broad model catalogue.", "url": "https://api.together.xyz/v1", "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo", "env": "TOGETHER_API_KEY"},
-    # Free-tier cloud APIs
-    {"id": "gemini", "name": "Google Gemini", "group": "free", "icon": "G", "desc": "Gemini models; availability and free quotas depend on account and region.", "url": "https://generativelanguage.googleapis.com/v1beta", "model": "gemini-2.5-flash", "env": "GOOGLE_API_KEY"},
-    {"id": "openrouter", "name": "OpenRouter", "group": "free", "icon": "OR", "desc": "One API for many models, including selected free model routes.", "url": "https://openrouter.ai/api/v1", "model": "openrouter/auto", "env": "OPENROUTER_API_KEY"},
-    {"id": "groq", "name": "Groq", "group": "free", "icon": "Gr", "desc": "Very fast inference with account-specific rate limits.", "url": "https://api.groq.com/openai/v1", "model": "openai/gpt-oss-20b", "env": "GROQ_API_KEY"},
-    {"id": "cerebras", "name": "Cerebras", "group": "free", "icon": "C", "desc": "Fast hosted inference; check current model access and quota.", "url": "https://api.cerebras.ai/v1", "model": "llama-3.3-70b", "env": "CEREBRAS_API_KEY"},
-    {"id": "nvidia", "name": "NVIDIA API Catalog", "group": "free", "icon": "N", "desc": "Access supported NVIDIA-hosted models subject to current terms.", "url": "https://integrate.api.nvidia.com/v1", "model": "meta/llama-3.1-70b-instruct", "env": "NVIDIA_API_KEY"},
-    # Custom endpoints
-    {"id": "openai_compatible", "name": "OpenAI-Compatible", "group": "custom", "icon": "↔", "desc": "Connect a compatible server, gateway, or self-hosted inference endpoint.", "url": "http://127.0.0.1:8000/v1", "model": "local-model", "env": "OPENAI_COMPATIBLE_API_KEY"},
+_GROUPS: tuple[tuple[str, str], ...] = (
+    ("paid", "Paid cloud APIs"),
+    ("free", "Free-tier cloud APIs"),
+    ("custom", "Custom endpoints"),
+    ("local", "Local models"),
+)
+
+_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
+    {"id": "openai", "name": "OpenAI", "g": "paid", "ic": "◎", "host": "api.openai.com", "desc": "GPT models for general reasoning, coding and tool use.", "model": "gpt-4o-mini", "url": "https://api.openai.com/v1", "ph": "sk-…", "env": "OPENAI_API_KEY"},
+    {"id": "anthropic", "name": "Anthropic Claude", "g": "paid", "ic": "✳", "host": "api.anthropic.com", "desc": "Claude models for coding, analysis and long-context work.", "model": "claude-3-5-sonnet-latest", "url": "https://api.anthropic.com", "ph": "sk-ant-…", "env": "ANTHROPIC_API_KEY"},
+    {"id": "deepseek", "name": "DeepSeek", "g": "paid", "ic": "DS", "host": "api.deepseek.com", "desc": "Cost-conscious models for coding and reasoning.", "model": "deepseek-chat", "url": "https://api.deepseek.com/v1", "ph": "Paste API key", "env": "DEEPSEEK_API_KEY"},
+    {"id": "mistral", "name": "Mistral AI", "g": "paid", "ic": "M", "host": "api.mistral.ai", "desc": "Fast multilingual and code-capable cloud models.", "model": "mistral-small-latest", "url": "https://api.mistral.ai/v1", "ph": "Paste API key", "env": "MISTRAL_API_KEY"},
+    {"id": "xai", "name": "xAI", "g": "paid", "ic": "x", "host": "api.x.ai", "desc": "Grok models through the xAI API.", "model": "grok-2-latest", "url": "https://api.x.ai/v1", "ph": "Paste API key", "env": "XAI_API_KEY"},
+    {"id": "together", "name": "Together AI", "g": "paid", "ic": "T", "host": "api.together.xyz", "desc": "Hosted open models with a broad model catalogue.", "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo", "url": "https://api.together.xyz/v1", "ph": "Paste API key", "env": "TOGETHER_API_KEY"},
+    {"id": "gemini", "name": "Google Gemini", "g": "free", "ic": "G", "host": "Google AI API", "desc": "Gemini models. Free quotas depend on your account and region.", "model": "gemini-2.5-flash", "url": "https://generativelanguage.googleapis.com/v1beta", "ph": "Paste API key", "env": "GOOGLE_API_KEY"},
+    {"id": "openrouter", "name": "OpenRouter", "g": "free", "ic": "OR", "host": "Multi-provider gateway", "desc": "One API for many models, including selected free routes.", "model": "openrouter/auto", "url": "https://openrouter.ai/api/v1", "ph": "Paste API key", "env": "OPENROUTER_API_KEY"},
+    {"id": "groq", "name": "Groq", "g": "free", "ic": "Gr", "host": "Fast inference API", "desc": "Very fast inference with account-specific rate limits.", "model": "openai/gpt-oss-20b", "url": "https://api.groq.com/openai/v1", "ph": "Paste API key", "env": "GROQ_API_KEY"},
+    {"id": "cerebras", "name": "Cerebras", "g": "free", "ic": "C", "host": "Inference API", "desc": "Fast hosted inference. Check current model access and quota.", "model": "llama-3.3-70b", "url": "https://api.cerebras.ai/v1", "ph": "Paste API key", "env": "CEREBRAS_API_KEY"},
+    {"id": "nvidia", "name": "NVIDIA API Catalog", "g": "free", "ic": "N", "host": "Hosted model API", "desc": "NVIDIA-hosted models, subject to current terms.", "model": "meta/llama-3.1-70b-instruct", "url": "https://integrate.api.nvidia.com/v1", "ph": "Paste API key", "env": "NVIDIA_API_KEY"},
+    {"id": "openai_compatible", "name": "OpenAI-Compatible", "g": "custom", "ic": "↔", "host": "Custom endpoint", "desc": "Connect a compatible server, gateway or self-hosted inference endpoint.", "model": "local-model", "url": "http://127.0.0.1:8000/v1", "ph": "Paste API key", "env": "OPENAI_COMPATIBLE_API_KEY", "editUrl": True, "custom": True},
+    {"id": "ollama", "name": "Ollama Local", "g": "local", "ic": "⌘", "host": "127.0.0.1:11434", "desc": "Run installed Ollama models privately on your machine. No API key required.", "model": "qwen3:4b", "url": "http://127.0.0.1:11434", "env": "", "models": ["qwen3:4b", "llama3.2", "deepseek-r1:8b", "mistral"]},
 )
 
 
@@ -68,14 +73,15 @@ def _provider_status_text(vault: SecretVault, provider: str, env_var: str) -> tu
     if provider in records and records[provider].secret:
         masked = mask_secret(records[provider].secret)
         if records[provider].last_test_ok is True:
-            return f"Saved in vault ({masked}) • tested OK", "#22c55e"
+            return f"Saved in vault ({masked}) • tested OK", "#5ed3b0"
         if records[provider].last_test_ok is False:
-            return f"Saved in vault ({masked}) • test failed", "#ef4444"
-        return f"Saved in vault ({masked}) • not tested", "#facc15"
-    env_val = os.environ.get(env_var)
-    if env_val and env_val.strip():
-        return f"Loaded from {env_var} ({mask_secret(env_val)})", "#38bdf8"
-    return "Not configured", "#9ca3af"
+            return f"Saved in vault ({masked}) • test failed", "#ff8798"
+        return f"Saved in vault ({masked}) • not tested", "#e9bf6c"
+    if env_var:
+        env_val = os.environ.get(env_var)
+        if env_val and env_val.strip():
+            return f"Loaded from {env_var} ({mask_secret(env_val)})", "#5ed3b0"
+    return "Not configured", "#8b97ae"
 
 
 def launch_key_setup_gui(
@@ -83,7 +89,7 @@ def launch_key_setup_gui(
     vault: SecretVault,
     config_dir: Path | None = None,
 ) -> bool:
-    """Open the graphical AI Provider Vault window styled with AZEROX's active theme."""
+    """Open the master-detail AI Provider Vault window styled with AZEROX's active theme."""
     try:
         import tkinter as tk
         from tkinter import messagebox, ttk
@@ -99,27 +105,26 @@ def launch_key_setup_gui(
 
     changed = False
     theme = UI_THEMES.get(config.theme, UI_THEMES["crimson"])
-    primary = theme["primary"]
-    accent = theme["accent"]
+    accent = theme["primary"]
+    accent_soft = theme["accent"]
     deep = theme["deep"]
     border = theme["border"]
 
-    bg = "#0b1020"
-    panel_bg = "#111a2e"
-    card_bg = "#151f35"
-    input_bg = "#0b1325"
-    fg = "#eef3ff"
-    muted = "#9aa9c4"
-    btn_bg = "#1a2742"
-    btn_hover = "#263659"
-    good_fg = "#64e4c2"
-    danger_fg = "#ff788b"
-    gold_fg = "#f4c56a"
+    bg = "#0d1117"
+    surface = "#141a24"
+    raised = "#1b2332"
+    line = "#242d3e"
+    line2 = "#34415a"
+    fg = "#e9edf5"
+    muted = "#8b97ae"
+    ok_fg = "#5ed3b0"
+    gold_fg = "#e9bf6c"
+    danger_fg = "#ff8798"
 
     root.title("AZEROX · AI Provider Vault")
     root.configure(bg=bg)
-    root.geometry("1040x820")
-    root.minsize(820, 640)
+    root.geometry("1080x760")
+    root.minsize(860, 620)
 
     style = ttk.Style(root)
     try:
@@ -128,400 +133,509 @@ def launch_key_setup_gui(
         pass
     style.configure(
         "Azerox.TCombobox",
-        fieldbackground=input_bg,
-        background=btn_bg,
+        fieldbackground=bg,
+        background=raised,
         foreground=fg,
         arrowcolor=fg,
     )
 
-    scroll_canvas = tk.Canvas(root, bg=bg, highlightthickness=0)
-    scrollbar = ttk.Scrollbar(root, orient="vertical", command=scroll_canvas.yview)
-    container = tk.Frame(scroll_canvas, bg=bg, padx=24, pady=20)
-
-    container.bind(
-        "<Configure>",
-        lambda _e: scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all")),
-    )
-    canvas_window = scroll_canvas.create_window((0, 0), window=container, anchor="nw")
-    scroll_canvas.bind(
-        "<Configure>",
-        lambda e: scroll_canvas.itemconfigure(canvas_window, width=e.width),
-    )
-    scroll_canvas.configure(yscrollcommand=scrollbar.set)
-    scroll_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
     btn_opts: dict[str, Any] = {
-        "bg": btn_bg,
+        "bg": raised,
         "fg": fg,
-        "activebackground": btn_hover,
+        "activebackground": "#253045",
         "activeforeground": fg,
         "relief": tk.FLAT,
-        "padx": 10,
-        "pady": 5,
+        "padx": 12,
+        "pady": 6,
         "cursor": "hand2",
         "font": ("Sans", 9),
     }
     primary_btn_opts: dict[str, Any] = {
-        "bg": primary,
+        "bg": accent,
         "fg": "#ffffff",
         "activebackground": deep,
         "activeforeground": "#ffffff",
         "relief": tk.FLAT,
-        "padx": 12,
-        "pady": 5,
+        "padx": 14,
+        "pady": 6,
         "cursor": "hand2",
         "font": ("Sans", 9, "bold"),
     }
 
-    # Top Brand Header
-    top = tk.Frame(container, bg=bg)
+    # Build live provider catalog state
+    providers_list: list[dict[str, Any]] = []
+    for base in _PROVIDER_CATALOG:
+        item = dict(base)
+        pcfg = config.providers.get(item["id"])
+        if pcfg:
+            if pcfg.default_model:
+                item["model"] = pcfg.default_model
+            if pcfg.base_url:
+                item["url"] = pcfg.base_url
+        if "models" in item:
+            item["models"] = list(item["models"])
+            if item["model"] not in item["models"]:
+                item["models"].insert(0, item["model"])
+        providers_list.append(item)
+
+    known_ids = {p["id"] for p in providers_list}
+    for extra_id in sorted(config.providers.keys()):
+        if extra_id not in known_ids:
+            pc = config.providers[extra_id]
+            preset_meta = CUSTOM_PROVIDER_PRESETS.get(extra_id, {})
+            url = pc.base_url or preset_meta.get("base_url", "https://")
+            providers_list.append(
+                {
+                    "id": extra_id,
+                    "name": preset_meta.get("label", extra_id),
+                    "g": classify_provider_tier(extra_id, config).lower(),
+                    "ic": extra_id[:2].upper(),
+                    "host": url.replace("https://", "").replace("http://", "").split("/")[0] or "custom",
+                    "desc": "User-added custom endpoint.",
+                    "model": pc.default_model or preset_meta.get("default_model", "default-model"),
+                    "url": url,
+                    "ph": "API key (optional)",
+                    "env": preset_meta.get("env_var", f"{extra_id.upper()}_API_KEY"),
+                    "editUrl": True,
+                    "custom": True,
+                    "added": True,
+                }
+            )
+
+    state: dict[str, Any] = {
+        "filter": "all",
+        "sel": config.default_provider if any(p["id"] == config.default_provider for p in providers_list) else "ollama",
+        "active_id": config.default_provider,
+        "active_model": config.default_model,
+        "test_state": {},  # prov_id -> (ok: bool | None, msg: str)
+    }
+
+    # Initialize test_state from vault records
+    for pid, rec in vault._load_all().items():
+        if rec.last_test_ok is not None:
+            state["test_state"][pid] = (rec.last_test_ok, rec.last_status_msg or "")
+
+    def _get_prov(pid: str) -> dict[str, Any] | None:
+        return next((p for p in providers_list if p["id"] == pid), None)
+
+    def _is_key_saved(p: dict[str, Any]) -> bool:
+        if p["g"] == "local":
+            return True
+        status_txt, _ = _provider_status_text(vault, p["id"], p.get("env", ""))
+        return status_txt != "Not configured"
+
+    # Outer app frame
+    app = tk.Frame(root, bg=bg, padx=24, pady=20)
+    app.pack(fill=tk.BOTH, expand=True)
+
+    # Header
+    top = tk.Frame(app, bg=bg)
     top.pack(fill=tk.X, pady=(0, 16))
 
     brand_left = tk.Frame(top, bg=bg)
     brand_left.pack(side=tk.LEFT)
-    logo = tk.Label(brand_left, text="A", bg=primary, fg="#ffffff", font=("Sans", 15, "bold"), width=3, pady=6)
-    logo.pack(side=tk.LEFT, padx=(0, 12))
-
-    brand_text = tk.Frame(brand_left, bg=bg)
-    brand_text.pack(side=tk.LEFT)
+    tk.Label(brand_left, text="A", bg=accent, fg="#ffffff", font=("Sans", 15, "bold"), width=3, pady=6).pack(
+        side=tk.LEFT, padx=(0, 12)
+    )
+    btxt = tk.Frame(brand_left, bg=bg)
+    btxt.pack(side=tk.LEFT)
+    tk.Label(btxt, text="AI Provider Vault", font=("Sans", 15, "bold"), bg=bg, fg=fg).pack(anchor="w")
     tk.Label(
-        brand_text,
-        text=f"AZEROX CONTROL CENTER  •  THEME: {theme['label'].upper()}",
-        font=("Sans", 8, "bold"),
-        bg=bg,
-        fg=accent,
-    ).pack(anchor="w")
-    tk.Label(brand_text, text="AI Provider Vault", font=("Sans", 16, "bold"), bg=bg, fg=fg).pack(anchor="w")
-    tk.Label(
-        brand_text,
-        text="Manage cloud APIs, custom endpoints and local models in one place.",
+        btxt,
+        text=f"Manage cloud APIs, custom endpoints and local models  ·  Theme: {theme['label']}",
         font=("Sans", 9),
         bg=bg,
         fg=muted,
     ).pack(anchor="w")
 
-    tk.Label(
-        top,
-        text="▣ Local encrypted vault · 0600 permissions",
-        font=("Sans", 9),
-        bg="#102622",
-        fg=good_fg,
-        padx=12,
-        pady=6,
-        highlightbackground="#28574f",
-        highlightthickness=1,
-    ).pack(side=tk.RIGHT, anchor="n")
-
-    # Hero Row: Active Provider (left) + Vault Overview (right)
-    hero = tk.Frame(container, bg=bg)
-    hero.pack(fill=tk.X, pady=(0, 16))
-    hero.columnconfigure(0, weight=3)
-    hero.columnconfigure(1, weight=2)
-
-    active_panel = tk.Frame(hero, bg=panel_bg, padx=16, pady=14, highlightbackground=border, highlightthickness=1)
-    active_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-    tk.Label(active_panel, text="Active provider", font=("Sans", 11, "bold"), bg=panel_bg, fg=fg).grid(
-        row=0, column=0, columnspan=2, sticky="w"
-    )
-    tk.Label(
-        active_panel,
-        text="Choose the provider and model AZEROX should use by default.",
-        font=("Sans", 9),
-        bg=panel_bg,
-        fg=muted,
-    ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
-
-    all_providers = ["auto"] + sorted(set(config.providers.keys()) | {c["id"] for c in _PROVIDER_CATALOG})
-    provider_var = tk.StringVar(value=config.default_provider)
-    model_var = tk.StringVar(value=config.default_model)
-
-    tk.Label(active_panel, text="Provider", font=("Sans", 8), bg=panel_bg, fg=muted).grid(row=2, column=0, sticky="w")
-    tk.Label(active_panel, text="Model ID", font=("Sans", 8), bg=panel_bg, fg=muted).grid(row=2, column=1, sticky="w", padx=(10, 0))
-
-    provider_combo = ttk.Combobox(
-        active_panel, textvariable=provider_var, values=all_providers, state="readonly", style="Azerox.TCombobox"
-    )
-    provider_combo.grid(row=3, column=0, sticky="ew", pady=(3, 8))
-    model_entry = tk.Entry(
-        active_panel, textvariable=model_var, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 10)
-    )
-    model_entry.grid(row=3, column=1, sticky="ew", ipady=5, padx=(10, 0), pady=(3, 8))
-    active_panel.columnconfigure(0, weight=1)
-    active_panel.columnconfigure(1, weight=1)
-
-    def _on_provider_selected(_event: Any = None) -> None:
-        pname = provider_var.get().strip().lower()
-        if pname == "auto":
-            model_var.set("auto")
-            return
-        pcfg = config.providers.get(pname)
-        if pcfg and pcfg.default_model:
-            model_var.set(pcfg.default_model)
-            return
-        for item in _PROVIDER_CATALOG:
-            if item["id"] == pname:
-                model_var.set(item["model"])
-                return
-
-    provider_combo.bind("<<ComboboxSelected>>", _on_provider_selected)
-
-    active_status_lbl = tk.Label(
-        active_panel,
-        text=f"Current selection: {config.default_provider} · {config.default_model}",
-        font=("Sans", 9),
-        bg=panel_bg,
-        fg=good_fg,
-    )
-    active_status_lbl.grid(row=4, column=0, sticky="w", pady=(4, 0))
-
-    # Right panel: Vault overview
-    stats_panel = tk.Frame(hero, bg=panel_bg, padx=16, pady=14, highlightbackground=border, highlightthickness=1)
-    stats_panel.grid(row=0, column=1, sticky="nsew")
-    tk.Label(stats_panel, text="Vault overview", font=("Sans", 11, "bold"), bg=panel_bg, fg=fg).pack(anchor="w")
-    tk.Label(stats_panel, text="Quick view of the sources in this screen.", font=("Sans", 9), bg=panel_bg, fg=muted).pack(
-        anchor="w", pady=(2, 10)
-    )
-
-    stats_grid = tk.Frame(stats_panel, bg=panel_bg)
-    stats_grid.pack(fill=tk.BOTH, expand=True)
-    stats_grid.columnconfigure(0, weight=1)
-    stats_grid.columnconfigure(1, weight=1)
-
-    total_stat_var = tk.StringVar(value="0")
-    saved_stat_var = tk.StringVar(value="0")
-
-    def _make_stat_box(r: int, c: int, var_or_text: tk.StringVar | str, label: str) -> None:
-        box = tk.Frame(stats_grid, bg="#0c1527", padx=10, pady=8, highlightbackground="#202d47", highlightthickness=1)
-        box.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
-        if isinstance(var_or_text, tk.StringVar):
-            tk.Label(box, textvariable=var_or_text, font=("Sans", 14, "bold"), bg="#0c1527", fg=fg).pack(anchor="w")
-        else:
-            tk.Label(box, text=var_or_text, font=("Sans", 14, "bold"), bg="#0c1527", fg=fg).pack(anchor="w")
-        tk.Label(box, text=label, font=("Sans", 8), bg="#0c1527", fg=muted).pack(anchor="w")
-
-    _make_stat_box(0, 0, total_stat_var, "Available sources")
-    _make_stat_box(0, 1, saved_stat_var, "Keys saved in vault")
-    _make_stat_box(1, 0, "4", "Provider groups")
-    _make_stat_box(1, 1, "Local", "Ollama runtime")
-
-    # Toolbar: Filter tabs + Search + visible count
-    toolbar = tk.Frame(container, bg=bg)
-    toolbar.pack(fill=tk.X, pady=(4, 12))
-
-    current_filter = {"value": "all"}
-    tab_buttons: dict[str, tk.Button] = {}
-    tabs_wrap = tk.Frame(toolbar, bg="#0d1527", padx=4, pady=4, highlightbackground="#27344f", highlightthickness=1)
-    tabs_wrap.pack(side=tk.LEFT)
-
-    search_var = tk.StringVar()
-    visible_count_var = tk.StringVar(value="0 sources")
-
-    sections_wrap = tk.Frame(container, bg=bg)
-    sections_wrap.pack(fill=tk.BOTH, expand=True)
-
-    section_meta: dict[str, dict[str, Any]] = {}
-    cards: list[dict[str, Any]] = []
-    status_labels: dict[str, tk.Label] = {}
-    badge_labels: dict[str, tk.Label] = {}
-
-    def _refresh_stats_and_filter(*_args: Any) -> None:
-        q = search_var.get().strip().lower()
-        filt = current_filter["value"]
-        records = vault._load_all()
-        saved_stat_var.set(str(sum(1 for r in records.values() if r.secret)))
-        total_stat_var.set(str(len(cards)))
-
-        vis_total = 0
-        for grp, sm in section_meta.items():
-            grid_frame: tk.Frame = sm["grid"]
-            sec_frame: tk.Frame = sm["frame"]
-            for w in grid_frame.winfo_children():
-                w.grid_forget()
-            matched_in_sec: list[tk.Frame] = []
-            for cinfo in cards:
-                if cinfo["group"] != grp:
-                    continue
-                match_grp = filt == "all" or filt == grp
-                match_q = not q or q in cinfo["search_blob"]
-                if match_grp and match_q:
-                    matched_in_sec.append(cinfo["frame"])
-            if matched_in_sec:
-                sec_frame.pack(fill=tk.X, pady=(8, 4))
-                for idx, cf in enumerate(matched_in_sec):
-                    cf.grid(row=idx // 2, column=idx % 2, sticky="nsew", padx=5, pady=5)
-                vis_total += len(matched_in_sec)
-            else:
-                sec_frame.pack_forget()
-        visible_count_var.set(f"{vis_total} source" + ("" if vis_total == 1 else "s"))
-
-    def _set_filter(val: str) -> None:
-        current_filter["value"] = val
-        for k, b in tab_buttons.items():
-            b.config(bg=deep if k == val else "#0d1527", fg="#ffffff" if k == val else muted)
-        _refresh_stats_and_filter()
-
-    for fkey, flabel in (("all", "All sources"), ("paid", "Paid"), ("free", "Free tier"), ("custom", "Custom"), ("local", "Local")):
-        tb = tk.Button(
-            tabs_wrap,
-            text=flabel,
-            command=lambda fk=fkey: _set_filter(fk),
-            bg=deep if fkey == "all" else "#0d1527",
-            fg="#ffffff" if fkey == "all" else muted,
-            activebackground=btn_hover,
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
+    pills = tk.Frame(top, bg=bg)
+    pills.pack(side=tk.RIGHT)
+    n_sources_var = tk.StringVar(value="0 sources")
+    n_saved_var = tk.StringVar(value="0 keys saved")
+    for var_or_str in (n_sources_var, n_saved_var, "Local encrypted vault"):
+        kw = {"textvariable": var_or_str} if isinstance(var_or_str, tk.StringVar) else {"text": var_or_str}
+        tk.Label(
+            pills,
+            font=("Sans", 8),
+            bg=surface,
+            fg=muted,
             padx=10,
             pady=4,
-            cursor="hand2",
-            font=("Sans", 9, "bold" if fkey == "all" else "normal"),
-        )
-        tb.pack(side=tk.LEFT, padx=2)
-        tab_buttons[fkey] = tb
+            highlightbackground=line,
+            highlightthickness=1,
+            **kw,
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
-    tk.Label(toolbar, textvariable=visible_count_var, font=("Sans", 9), bg=bg, fg=muted).pack(side=tk.RIGHT, padx=(10, 0))
-    search_entry = tk.Entry(
-        toolbar, textvariable=search_var, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, width=26, font=("Sans", 9)
+    # Active provider bar
+    active_bar = tk.Frame(app, bg=surface, padx=18, pady=14, highlightbackground=border, highlightthickness=1)
+    active_bar.pack(fill=tk.X, pady=(0, 16))
+    active_bar.columnconfigure(1, weight=1)
+    active_bar.columnconfigure(2, weight=1)
+
+    a_info = tk.Frame(active_bar, bg=surface)
+    a_info.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 18))
+    tk.Label(a_info, text="Active provider", font=("Sans", 11, "bold"), bg=surface, fg=fg).pack(anchor="w")
+    a_status_var = tk.StringVar(value="")
+    tk.Label(a_info, textvariable=a_status_var, font=("Sans", 9), bg=surface, fg=accent_soft).pack(anchor="w", pady=(2, 0))
+
+    tk.Label(active_bar, text="Provider", font=("Sans", 8), bg=surface, fg=muted).grid(row=0, column=1, sticky="w")
+    tk.Label(active_bar, text="Model ID", font=("Sans", 8), bg=surface, fg=muted).grid(row=0, column=2, sticky="w", padx=(12, 0))
+
+    a_prov_var = tk.StringVar(value=state["active_id"])
+    a_model_var = tk.StringVar(value=state["active_model"])
+    a_prov_combo = ttk.Combobox(active_bar, textvariable=a_prov_var, state="readonly", style="Azerox.TCombobox")
+    a_prov_combo.grid(row=1, column=1, sticky="ew", pady=(3, 0))
+    a_model_entry = tk.Entry(
+        active_bar, textvariable=a_model_var, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 10)
     )
-    search_entry.pack(side=tk.RIGHT, ipady=5)
-    tk.Label(toolbar, text="Search:", font=("Sans", 9), bg=bg, fg=muted).pack(side=tk.RIGHT, padx=(0, 6))
-    search_var.trace_add("write", _refresh_stats_and_filter)
+    a_model_entry.grid(row=1, column=2, sticky="ew", ipady=5, padx=(12, 12), pady=(3, 0))
 
-    def _save_active_provider(prov_override: str | None = None, model_override: str | None = None) -> None:
+    def _on_active_combo(_event: Any = None) -> None:
+        pid = a_prov_var.get().strip().lower()
+        if pid == "auto":
+            a_model_var.set("auto")
+            return
+        p = _get_prov(pid)
+        if p:
+            a_model_var.set(p["model"])
+
+    a_prov_combo.bind("<<ComboboxSelected>>", _on_active_combo)
+
+    def _save_active(pid_override: str | None = None, model_override: str | None = None) -> None:
         nonlocal changed
-        target = (prov_override or provider_var.get()).strip().lower()
+        target = (pid_override or a_prov_var.get()).strip().lower()
+        chosen_model = (model_override or a_model_var.get()).strip()
+        if target == "auto":
+            chosen_model = chosen_model or "auto"
+        elif not chosen_model:
+            p = _get_prov(target)
+            chosen_model = p["model"] if p else "default-model"
+        if any(ch.isspace() for ch in chosen_model):
+            messagebox.showwarning("Invalid Model ID", "Model ID cannot contain spaces.", parent=root)
+            return
         if target != "auto":
             if target not in config.providers:
-                config.providers[target] = ProviderConfig(enabled=True)
-            config.providers[target].enabled = True
-        provider_var.set(target)
-        chosen_model = (model_override or model_var.get()).strip()
-        if prov_override and not model_override:
-            chosen_model = "auto" if target == "auto" else (config.providers[target].default_model or chosen_model)
-        model_var.set(chosen_model)
-        if chosen_model:
-            if any(ch.isspace() for ch in chosen_model):
-                messagebox.showwarning(
-                    "Invalid Model Name",
-                    f"Model ID '{chosen_model}' contains spaces. Use an API model ID like 'gemini-2.5-flash'.",
-                    parent=root,
+                p = _get_prov(target)
+                config.providers[target] = ProviderConfig(
+                    enabled=True, base_url=p["url"] if p else None, default_model=chosen_model
                 )
-                return
-            config.default_model = chosen_model
-            if target != "auto" and target in config.providers:
+            else:
+                config.providers[target].enabled = True
                 config.providers[target].default_model = chosen_model
+            p = _get_prov(target)
+            if p:
+                p["model"] = chosen_model
         config.default_provider = target
-        saved_path = save_config(config, config_dir=config_dir)
+        config.default_model = chosen_model
+        save_config(config, config_dir=config_dir)
         changed = True
-        active_status_lbl.config(
-            text=f"Current selection: {target} · {config.default_model} • saved to {saved_path.name}",
-            fg=good_fg,
-        )
+        state["active_id"] = target
+        state["active_model"] = chosen_model
+        a_prov_var.set(target)
+        a_model_var.set(chosen_model)
+        _render_chrome()
+        _render_list()
+        _render_detail()
 
-    tk.Button(active_panel, text="Save active provider ↗", command=_save_active_provider, **primary_btn_opts).grid(
-        row=4, column=1, sticky="e", pady=(4, 0)
+    tk.Button(active_bar, text="Save active provider", command=_save_active, **primary_btn_opts).grid(
+        row=1, column=3, sticky="e", pady=(3, 0)
     )
 
-    # Create 4 grouped sections matching the prototype
-    for grp_key, grp_title, grp_note, dot_color in (
-        ("paid", "●  PAID CLOUD APIS", "Usage may incur charges", gold_fg),
-        ("free", "●  FREE-TIER CLOUD APIS", "Free tiers and limits vary by provider", "#7fa9ff"),
-        ("custom", "●  CUSTOM ENDPOINTS", "OpenAI-compatible or user-defined APIs", "#c49aff"),
-        ("local", "●  LOCAL MODELS", "Runs on your machine · no cloud API key", good_fg),
-    ):
-        sec_frame = tk.Frame(sections_wrap, bg=bg)
-        sec_frame.pack(fill=tk.X, pady=(8, 4))
-        hdr = tk.Frame(sec_frame, bg=bg)
-        hdr.pack(fill=tk.X, pady=(0, 6))
-        tk.Label(hdr, text=grp_title, font=("Sans", 10, "bold"), bg=bg, fg=dot_color).pack(side=tk.LEFT)
-        tk.Label(hdr, text=grp_note, font=("Sans", 8), bg=bg, fg=muted).pack(side=tk.RIGHT)
-        grid_frame = tk.Frame(sec_frame, bg=bg)
-        grid_frame.pack(fill=tk.X)
-        grid_frame.columnconfigure(0, weight=1)
-        grid_frame.columnconfigure(1, weight=1)
-        section_meta[grp_key] = {"frame": sec_frame, "grid": grid_frame}
+    # Master-detail main container
+    main_area = tk.Frame(app, bg=bg)
+    main_area.pack(fill=tk.BOTH, expand=True)
+    main_area.columnconfigure(0, minsize=330, weight=0)
+    main_area.columnconfigure(1, weight=1)
+    main_area.rowconfigure(0, weight=1)
 
-    def _refresh_card_badge(prov_id: str, env_var: str) -> None:
-        text, color = _provider_status_text(vault, prov_id, env_var)
-        if prov_id in status_labels:
-            status_labels[prov_id].config(text=text, fg=color)
-        if prov_id in badge_labels:
-            saved = "Saved in vault" in text or "Loaded from" in text
-            badge_labels[prov_id].config(
-                text="Key saved" if saved else "Key not saved",
-                fg=good_fg if saved else muted,
-                bg="#102c30" if saved else "#172138",
-            )
+    # Left Sidebar
+    sidebar = tk.Frame(main_area, bg=surface, padx=12, pady=12, highlightbackground=line, highlightthickness=1)
+    sidebar.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
 
-    def _add_cloud_card(meta: dict[str, str]) -> None:
-        pid = meta["id"]
-        if pid in status_labels:
-            _refresh_card_badge(pid, meta["env"])
+    search_var = tk.StringVar()
+    tk.Label(sidebar, text="Search providers", font=("Sans", 8), bg=surface, fg=muted).pack(anchor="w")
+    search_entry = tk.Entry(
+        sidebar, textvariable=search_var, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Sans", 9)
+    )
+    search_entry.pack(fill=tk.X, ipady=5, pady=(2, 8))
+
+    tabs_bar = tk.Frame(sidebar, bg=bg, padx=3, pady=3, highlightbackground=line, highlightthickness=1)
+    tabs_bar.pack(fill=tk.X, pady=(0, 8))
+    tab_btns: dict[str, tk.Button] = {}
+
+    def _set_filter(fval: str) -> None:
+        state["filter"] = fval
+        for k, b in tab_btns.items():
+            b.config(bg=raised if k == fval else bg, fg=fg if k == fval else muted)
+        _render_list()
+
+    for idx, (fkey, flabel) in enumerate((("all", "All"), ("paid", "Paid"), ("free", "Free"), ("custom", "Custom"), ("local", "Local"))):
+        tabs_bar.columnconfigure(idx, weight=1)
+        b = tk.Button(
+            tabs_bar,
+            text=flabel,
+            command=lambda fk=fkey: _set_filter(fk),
+            bg=raised if fkey == "all" else bg,
+            fg=fg if fkey == "all" else muted,
+            activebackground=raised,
+            activeforeground=fg,
+            relief=tk.FLAT,
+            pady=3,
+            cursor="hand2",
+            font=("Sans", 8, "bold"),
+        )
+        b.grid(row=0, column=idx, sticky="ew", padx=1)
+        tab_btns[fkey] = b
+
+    # Scrollable list inside sidebar
+    list_wrap = tk.Frame(sidebar, bg=surface)
+    list_wrap.pack(fill=tk.BOTH, expand=True)
+    list_canvas = tk.Canvas(list_wrap, bg=surface, highlightthickness=0)
+    list_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=list_canvas.yview)
+    rows_frame = tk.Frame(list_canvas, bg=surface)
+    rows_frame.bind("<Configure>", lambda _e: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
+    list_win = list_canvas.create_window((0, 0), window=rows_frame, anchor="nw")
+    list_canvas.bind("<Configure>", lambda e: list_canvas.itemconfigure(list_win, width=e.width))
+    list_canvas.configure(yscrollcommand=list_scroll.set)
+    list_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+    # Right Detail Panel
+    detail_panel = tk.Frame(main_area, bg=surface, padx=22, pady=20, highlightbackground=line, highlightthickness=1)
+    detail_panel.grid(row=0, column=1, sticky="nsew")
+
+    def _render_chrome() -> None:
+        n_sources_var.set(f"{len(providers_list)} sources")
+        saved_cnt = sum(1 for p in providers_list if p["g"] != "local" and _is_key_saved(p))
+        n_saved_var.set(f"{saved_cnt} keys saved")
+        a_prov_combo.configure(values=["auto"] + [p["id"] for p in providers_list])
+        a_prov_var.set(state["active_id"])
+        a_model_var.set(state["active_model"])
+        cur_p = _get_prov(state["active_id"])
+        disp_name = "Auto (Best per task)" if state["active_id"] == "auto" else (cur_p["name"] if cur_p else state["active_id"])
+        a_status_var.set(f"Currently {disp_name} · {state['active_model']}")
+
+    def _select_provider(pid: str) -> None:
+        state["sel"] = pid
+        _render_list()
+        _render_detail()
+
+    def _render_list() -> None:
+        for child in rows_frame.winfo_children():
+            child.destroy()
+        q = search_var.get().strip().lower()
+        filt = state["filter"]
+        shown = 0
+        for grp_key, grp_label in _GROUPS:
+            if filt != "all" and filt != grp_key:
+                continue
+            items = [
+                p
+                for p in providers_list
+                if p["g"] == grp_key and (not q or q in f"{p['name']} {p['id']} {p['host']}".lower())
+            ]
+            if not items:
+                continue
+            shown += len(items)
+            ghdr = tk.Frame(rows_frame, bg=surface)
+            ghdr.pack(fill=tk.X, pady=(10, 4))
+            tk.Label(ghdr, text=grp_label, font=("Sans", 8, "bold"), bg=surface, fg=muted).pack(side=tk.LEFT)
+            tk.Label(ghdr, text=str(len(items)), font=("Sans", 8), bg=surface, fg=muted).pack(side=tk.RIGHT)
+
+            for p in items:
+                pid = p["id"]
+                is_sel = pid == state["sel"]
+                is_act = pid == state["active_id"]
+                row_bg = raised if is_sel else surface
+                row = tk.Frame(
+                    rows_frame,
+                    bg=row_bg,
+                    padx=8,
+                    pady=7,
+                    highlightbackground=accent if is_sel else row_bg,
+                    highlightthickness=1,
+                    cursor="hand2",
+                )
+                row.pack(fill=tk.X, pady=2)
+
+                ic_lbl = tk.Label(row, text=p["ic"], bg="#242f47", fg="#dfe5ff", font=("Sans", 10, "bold"), width=3, pady=4)
+                ic_lbl.pack(side=tk.LEFT, padx=(0, 10))
+
+                txt_col = tk.Frame(row, bg=row_bg)
+                txt_col.pack(side=tk.LEFT, fill=tk.X, expand=True)
+                n_lbl = tk.Label(txt_col, text=p["name"], font=("Sans", 9, "bold"), bg=row_bg, fg=fg, anchor="w")
+                n_lbl.pack(fill=tk.X)
+                h_lbl = tk.Label(txt_col, text=p["host"], font=("Sans", 8), bg=row_bg, fg=muted, anchor="w")
+                h_lbl.pack(fill=tk.X)
+
+                # Indicators: [active], [test], ready dot
+                ind_col = tk.Frame(row, bg=row_bg)
+                ind_col.pack(side=tk.RIGHT)
+                if is_act:
+                    tk.Label(
+                        ind_col, text="Active", font=("Sans", 7, "bold"), bg="#242f47", fg=accent_soft, padx=6, pady=2
+                    ).pack(side=tk.LEFT, padx=(2, 0))
+                t_info = state["test_state"].get(pid)
+                if t_info is not None:
+                    t_ok, _ = t_info
+                    tk.Label(
+                        ind_col,
+                        text="Test OK" if t_ok else "Test Fail",
+                        font=("Sans", 7, "bold"),
+                        bg="#102c30" if t_ok else "#2e1620",
+                        fg=ok_fg if t_ok else danger_fg,
+                        padx=6,
+                        pady=2,
+                    ).pack(side=tk.LEFT, padx=(4, 0))
+                elif _is_key_saved(p):
+                    tk.Label(ind_col, text="●", font=("Sans", 9), bg=row_bg, fg=ok_fg).pack(side=tk.LEFT, padx=(4, 0))
+
+                for w in (row, ic_lbl, txt_col, n_lbl, h_lbl, ind_col):
+                    w.bind("<Button-1>", lambda _e, target_id=pid: _select_provider(target_id))
+
+        if shown == 0:
+            tk.Label(rows_frame, text="No sources match your search.", font=("Sans", 9), bg=surface, fg=muted, pady=24).pack()
+
+    search_var.trace_add("write", lambda *_args: _render_list())
+
+    def _render_detail() -> None:
+        for child in detail_panel.winfo_children():
+            child.destroy()
+
+        p = _get_prov(state["sel"])
+        if p is None:
             return
-        grp = meta["group"]
-        pcfg = config.providers.get(pid)
-        card = tk.Frame(
-            section_meta[grp]["grid"],
-            bg=card_bg,
-            padx=14,
-            pady=12,
-            highlightbackground=primary if pid == config.default_provider else "#27344f",
-            highlightthickness=1,
-        )
+        pid = p["id"]
+        is_local = p["g"] == "local"
+        is_act = pid == state["active_id"]
+        saved = _is_key_saved(p)
 
-        top_row = tk.Frame(card, bg=card_bg)
-        top_row.pack(fill=tk.X)
+        # Detail header + [Active] + [Test] + [Key] indicator tags
+        d_head = tk.Frame(detail_panel, bg=surface)
+        d_head.pack(fill=tk.X)
+        tk.Label(d_head, text=p["ic"], bg="#242f47", fg="#dfe5ff", font=("Sans", 13, "bold"), width=4, pady=8).pack(
+            side=tk.LEFT, padx=(0, 12)
+        )
+        d_title = tk.Frame(d_head, bg=surface)
+        d_title.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(d_title, text=p["name"], font=("Sans", 14, "bold"), bg=surface, fg=fg).pack(anchor="w")
+        tk.Label(d_title, text=f"{pid} · {p['host']}", font=("Sans", 9), bg=surface, fg=muted).pack(anchor="w")
+
+        tags_box = tk.Frame(d_head, bg=surface)
+        tags_box.pack(side=tk.RIGHT)
+        if is_act:
+            tk.Label(
+                tags_box, text="[Active]", font=("Sans", 8, "bold"), bg="#242f47", fg=accent_soft, padx=8, pady=3
+            ).pack(side=tk.LEFT, padx=(4, 0))
+
+        t_info = state["test_state"].get(pid)
+        if t_info is not None:
+            t_ok, _ = t_info
+            tk.Label(
+                tags_box,
+                text="[Test: OK]" if t_ok else "[Test: Failed]",
+                font=("Sans", 8, "bold"),
+                bg="#102c30" if t_ok else "#2e1620",
+                fg=ok_fg if t_ok else danger_fg,
+                padx=8,
+                pady=3,
+            ).pack(side=tk.LEFT, padx=(4, 0))
+        else:
+            tk.Label(
+                tags_box, text="[Test: Untested]", font=("Sans", 8), bg=raised, fg=muted, padx=8, pady=3
+            ).pack(side=tk.LEFT, padx=(4, 0))
+
         tk.Label(
-            top_row, text=meta["icon"], bg="#253252", fg=fg, font=("Sans", 11, "bold"), width=3, pady=4
-        ).pack(side=tk.LEFT, padx=(0, 10))
-        title_col = tk.Frame(top_row, bg=card_bg)
-        title_col.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Label(title_col, text=meta["name"], font=("Sans", 10, "bold"), bg=card_bg, fg=fg).pack(anchor="w")
-        tk.Label(title_col, text=f"{pid} · {meta['url']}", font=("Sans", 8), bg=card_bg, fg=muted).pack(anchor="w")
+            tags_box,
+            text="Local runtime" if is_local else ("Key saved" if saved else "No key"),
+            font=("Sans", 8, "bold"),
+            bg="#102c30" if saved else raised,
+            fg=ok_fg if saved else muted,
+            padx=8,
+            pady=3,
+        ).pack(side=tk.LEFT, padx=(4, 0))
 
-        badge_lbl = tk.Label(top_row, text="Key not saved", font=("Sans", 8, "bold"), bg="#172138", fg=muted, padx=8, pady=3)
-        badge_lbl.pack(side=tk.RIGHT)
-        badge_labels[pid] = badge_lbl
-
-        tk.Label(card, text=meta["desc"], font=("Sans", 8), bg=card_bg, fg=muted, wraplength=420, justify=tk.LEFT).pack(
-            anchor="w", pady=(8, 6)
+        tk.Label(detail_panel, text=p["desc"], font=("Sans", 9), bg=surface, fg=muted, wraplength=600, justify=tk.LEFT).pack(
+            anchor="w", pady=(14, 16)
         )
 
-        tk.Label(card, text="API key", font=("Sans", 8), bg=card_bg, fg=muted).pack(anchor="w")
-        krow = tk.Frame(card, bg=card_bg)
-        krow.pack(fill=tk.X, pady=(2, 6))
+        # Form
+        form = tk.Frame(detail_panel, bg=surface)
+        form.pack(fill=tk.X)
+        form.columnconfigure(0, weight=1)
+        form.columnconfigure(1, weight=1)
+
         key_var = tk.StringVar()
-        kentry = tk.Entry(krow, textvariable=key_var, show="•", bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 9))
-        kentry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
-        show_st = {"v": False}
+        if not is_local:
+            lbl = "API key (optional if your endpoint allows it)" if p.get("custom") else "API key"
+            tk.Label(form, text=lbl, font=("Sans", 8), bg=surface, fg=muted).grid(row=0, column=0, columnspan=2, sticky="w")
+            krow = tk.Frame(form, bg=surface)
+            krow.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 12))
+            kentry = tk.Entry(
+                krow, textvariable=key_var, show="•", bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 10)
+            )
+            kentry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=6, padx=(0, 6))
+            rev_state = {"show": False}
 
-        def _toggle() -> None:
-            show_st["v"] = not show_st["v"]
-            kentry.config(show="" if show_st["v"] else "•")
-            rev_btn.config(text="Hide" if show_st["v"] else "Show")
+            def _toggle_key() -> None:
+                rev_state["show"] = not rev_state["show"]
+                kentry.config(show="" if rev_state["show"] else "•")
+                rev_btn.config(text="Hide" if rev_state["show"] else "Show")
 
-        rev_btn = tk.Button(krow, text="Show", command=_toggle, **btn_opts)
-        rev_btn.pack(side=tk.LEFT)
+            rev_btn = tk.Button(krow, text="Show", command=_toggle_key, **btn_opts)
+            rev_btn.pack(side=tk.LEFT)
 
-        mrow = tk.Frame(card, bg=card_bg)
-        mrow.pack(fill=tk.X, pady=(2, 8))
-        mrow.columnconfigure(0, weight=1)
-        mrow.columnconfigure(1, weight=1)
-        tk.Label(mrow, text="Model", font=("Sans", 8), bg=card_bg, fg=muted).grid(row=0, column=0, sticky="w")
-        tk.Label(mrow, text="Base URL", font=("Sans", 8), bg=card_bg, fg=muted).grid(row=0, column=1, sticky="w", padx=(8, 0))
-        m_var = tk.StringVar(value=(pcfg.default_model if pcfg and pcfg.default_model else meta["model"]))
-        u_var = tk.StringVar(value=(pcfg.base_url if pcfg and pcfg.base_url else meta["url"]))
-        tk.Entry(mrow, textvariable=m_var, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 9)).grid(
-            row=1, column=0, sticky="ew", ipady=3
+        tk.Label(form, text="Installed model" if is_local else "Model", font=("Sans", 8), bg=surface, fg=muted).grid(
+            row=2, column=0, sticky="w"
         )
-        u_entry = tk.Entry(mrow, textvariable=u_var, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 9))
-        u_entry.grid(row=1, column=1, sticky="ew", ipady=3, padx=(8, 0))
+        tk.Label(form, text="Runtime URL" if is_local else "Base URL", font=("Sans", 8), bg=surface, fg=muted).grid(
+            row=2, column=1, sticky="w", padx=(12, 0)
+        )
 
-        def _save_k() -> None:
+        fmodel_var = tk.StringVar(value=p["model"])
+        furl_var = tk.StringVar(value=p["url"])
+
+        if is_local:
+            fmodel_widget = ttk.Combobox(
+                form, textvariable=fmodel_var, values=p.get("models", [p["model"]]), style="Azerox.TCombobox"
+            )
+            fmodel_widget.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        else:
+            fmodel_widget = tk.Entry(
+                form, textvariable=fmodel_var, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 10)
+            )
+            fmodel_widget.grid(row=3, column=0, sticky="ew", ipady=6, pady=(3, 0))
+
+        furl_entry = tk.Entry(
+            form,
+            textvariable=furl_var,
+            bg=bg if p.get("editUrl") else "#10151e",
+            fg=fg if p.get("editUrl") else muted,
+            readonlybackground="#10151e",
+            state="normal" if p.get("editUrl") else "readonly",
+            insertbackground=fg,
+            relief=tk.FLAT,
+            font=("Monospace", 10),
+        )
+        furl_entry.grid(row=3, column=1, sticky="ew", ipady=6, padx=(12, 0), pady=(3, 0))
+
+        # Status line
+        initial_status, initial_color = _provider_status_text(vault, pid, p.get("env", ""))
+        if is_local:
+            initial_status, initial_color = f"Local runtime at {p['url']} (no key required)", ok_fg
+        status_var = tk.StringVar(value=p.get("status_msg") or initial_status)
+        status_lbl = tk.Label(detail_panel, textvariable=status_var, font=("Sans", 9), bg=surface, fg=initial_color)
+
+        def _save_provider_key() -> None:
             nonlocal changed
             sec = key_var.get().strip()
-            new_m = m_var.get().strip() or meta["model"]
-            new_u = u_var.get().strip() or meta["url"]
+            new_m = fmodel_var.get().strip() or p["model"]
+            new_u = furl_var.get().strip() or p["url"]
+            if p.get("editUrl") and not new_u.startswith(("http://", "https://")):
+                messagebox.showwarning("Invalid URL", "Base URL must start with http:// or https://", parent=root)
+                return
+            p["model"] = new_m
+            p["url"] = new_u
             if pid not in config.providers:
                 config.providers[pid] = ProviderConfig(enabled=True, base_url=new_u, default_model=new_m)
             else:
@@ -531,18 +645,22 @@ def launch_key_setup_gui(
             if sec:
                 vault.set_key(pid, sec, model=new_m)
                 key_var.set("")
-            elif grp != "custom":
-                messagebox.showwarning("Empty Key", f"Please paste an API key for {pid} first.", parent=root)
+            elif not p.get("custom"):
+                messagebox.showwarning("Empty Key", f"Please enter an API key for {p['name']} first.", parent=root)
                 return
             save_config(config, config_dir=config_dir)
             changed = True
-            _refresh_card_badge(pid, meta["env"])
-            _refresh_stats_and_filter()
+            p["status_msg"] = "Saved to encrypted vault."
+            _render_chrome()
+            _render_list()
+            _render_detail()
 
-        def _test_k() -> None:
-            status_labels[pid].config(text="Testing connection...", fg=gold_fg)
+        def _run_test(*, refresh_models: bool = False) -> None:
+            status_lbl.config(fg=gold_fg)
+            status_var.set("Testing connection..." if not is_local else "Checking local runtime...")
 
             def _worker() -> None:
+                discovered_models: list[str] = []
                 try:
                     reg = build_registry(config, vault)
                     prov = reg.get(pid)
@@ -551,265 +669,234 @@ def launch_key_setup_gui(
                     else:
                         h = asyncio.run(prov.health_check())
                         ok, msg, lat = h.healthy, h.message, h.latency_ms
-                        vault.record_test_result(pid, ok, msg)
+                        if not is_local:
+                            vault.record_test_result(pid, ok, msg)
+                        if ok and refresh_models:
+                            discovered_models = [m.id for m in asyncio.run(prov.list_models())]
                 except Exception as exc:
                     ok, msg, lat = False, str(exc), None
 
                 def _upd() -> None:
                     if not root.winfo_exists():
                         return
+                    state["test_state"][pid] = (ok, msg)
                     if ok:
-                        status_labels[pid].config(text=f"Connected OK ({lat} ms)" if lat is not None else "Connected OK", fg=good_fg)
+                        lat_txt = f" ({lat} ms)" if lat is not None else ""
+                        p["status_msg"] = f"Connected OK{lat_txt}"
+                        if discovered_models:
+                            p["models"] = discovered_models
+                            if p["model"] not in discovered_models:
+                                p["model"] = discovered_models[0]
                     else:
-                        status_labels[pid].config(text=f"Failed: {(msg or 'Error')[:56]}", fg=danger_fg)
+                        p["status_msg"] = f"Test failed: {(msg or 'Connection error')[:72]}"
+                    _render_list()
+                    _render_detail()
 
                 root.after(0, _upd)
 
             threading.Thread(target=_worker, daemon=True).start()
 
-        def _rem_k() -> None:
+        def _remove_provider_or_key() -> None:
             nonlocal changed
-            if not messagebox.askyesno("Remove provider key?", f"Remove stored API key for {meta['name']} ({pid})?", parent=root):
+            if p.get("added"):
+                if not messagebox.askyesno("Remove source?", f"Remove custom source '{p['name']}'?", parent=root):
+                    return
+                vault.remove_key(pid)
+                config.providers.pop(pid, None)
+                save_config(config, config_dir=config_dir)
+                providers_list.remove(p)
+                if state["active_id"] == pid:
+                    state["active_id"] = "ollama"
+                    state["active_model"] = "qwen3:4b"
+                state["sel"] = "ollama"
+                changed = True
+                _render_chrome()
+                _render_list()
+                _render_detail()
+                return
+
+            if not messagebox.askyesno("Remove saved key?", f"Remove stored API key for {p['name']}?", parent=root):
                 return
             if vault.remove_key(pid):
+                state["test_state"].pop(pid, None)
+                p["status_msg"] = "Key removed from vault."
                 changed = True
-                _refresh_card_badge(pid, meta["env"])
-                _refresh_stats_and_filter()
+                _render_chrome()
+                _render_list()
+                _render_detail()
 
-        arow = tk.Frame(card, bg=card_bg)
-        arow.pack(fill=tk.X)
-        tk.Button(arow, text="Save key", command=_save_k, **primary_btn_opts).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Button(arow, text="Use", command=lambda: _save_active_provider(pid, m_var.get().strip()), **btn_opts).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Button(arow, text="Test", command=_test_k, **btn_opts).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Button(arow, text="Remove", command=_rem_k, bg=btn_bg, fg=danger_fg, activebackground=btn_hover, activeforeground=danger_fg, relief=tk.FLAT, padx=10, pady=5, cursor="hand2", font=("Sans", 9)).pack(side=tk.LEFT)
+        # Action bar
+        d_actions = tk.Frame(detail_panel, bg=surface, pady=14)
+        d_actions.pack(fill=tk.X, pady=(16, 0))
+        tk.Button(
+            d_actions,
+            text="Use local model" if is_local else "Use as active",
+            command=lambda: _save_active(pid, fmodel_var.get().strip()),
+            **primary_btn_opts,
+        ).pack(side=tk.LEFT, padx=(0, 8))
 
-        slbl = tk.Label(card, text="", font=("Sans", 8), bg=card_bg, fg=muted)
-        slbl.pack(anchor="w", pady=(6, 0))
-        status_labels[pid] = slbl
-        _refresh_card_badge(pid, meta["env"])
+        if not is_local:
+            tk.Button(d_actions, text="Save key", command=_save_provider_key, **btn_opts).pack(side=tk.LEFT, padx=(0, 8))
 
-        cards.append(
-            {
-                "id": pid,
-                "group": grp,
-                "frame": card,
-                "search_blob": f"{meta['name']} {pid} {meta['desc']} {meta['url']}".lower(),
-            }
+        tk.Button(
+            d_actions,
+            text="Check runtime" if is_local else "Test",
+            command=lambda: _run_test(refresh_models=False),
+            **btn_opts,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        if is_local:
+            tk.Button(
+                d_actions, text="Refresh models", command=lambda: _run_test(refresh_models=True), **btn_opts
+            ).pack(side=tk.LEFT)
+        else:
+            tk.Button(
+                d_actions,
+                text="Remove source" if p.get("added") else "Remove key",
+                command=_remove_provider_or_key,
+                bg=surface,
+                fg=danger_fg,
+                activebackground="#2e1620",
+                activeforeground=danger_fg,
+                relief=tk.FLAT,
+                padx=10,
+                pady=6,
+                cursor="hand2",
+                font=("Sans", 9),
+            ).pack(side=tk.RIGHT)
+
+        status_lbl.pack(anchor="w", pady=(4, 0))
+
+    # Add custom source modal
+    def _open_add_modal() -> None:
+        win = tk.Toplevel(root)
+        win.title("Add custom source")
+        win.configure(bg=surface, padx=20, pady=18)
+        win.transient(root)
+        win.grab_set()
+        win.geometry("460x360")
+
+        tk.Label(win, text="Add custom source", font=("Sans", 13, "bold"), bg=surface, fg=fg).pack(anchor="w")
+        tk.Label(win, text="Create a provider for an endpoint that is not listed.", font=("Sans", 9), bg=surface, fg=muted).pack(
+            anchor="w", pady=(2, 12)
         )
 
-    for item in _PROVIDER_CATALOG:
-        _add_cloud_card(item)
+        f = tk.Frame(win, bg=surface)
+        f.pack(fill=tk.BOTH, expand=True)
+        f.columnconfigure(0, weight=1)
+        f.columnconfigure(1, weight=1)
 
-    known_ids = {item["id"] for item in _PROVIDER_CATALOG} | {"ollama"}
-    for extra_id in sorted(config.providers.keys()):
-        if extra_id not in known_ids:
-            pc = config.providers[extra_id]
-            preset_meta = CUSTOM_PROVIDER_PRESETS.get(extra_id, {})
-            _add_cloud_card(
-                {
-                    "id": extra_id,
-                    "name": preset_meta.get("label", extra_id),
-                    "group": classify_provider_tier(extra_id, config).lower(),
-                    "icon": "+",
-                    "desc": "User-added custom endpoint.",
-                    "url": pc.base_url or preset_meta.get("base_url", "https://"),
-                    "model": pc.default_model or preset_meta.get("default_model", "default-model"),
-                    "env": preset_meta.get("env_var", f"{extra_id.upper()}_API_KEY"),
-                }
+        n_name, n_id, n_url, n_model, n_key = (
+            tk.StringVar(),
+            tk.StringVar(),
+            tk.StringVar(value="https://"),
+            tk.StringVar(),
+            tk.StringVar(),
+        )
+
+        for row_idx, (l1, v1, l2, v2) in enumerate(
+            (("Display name", n_name, "Source ID", n_id), ("Model ID", n_model, "API key (optional)", n_key))
+        ):
+            tk.Label(f, text=l1, font=("Sans", 8), bg=surface, fg=muted).grid(row=row_idx * 2, column=0, sticky="w")
+            tk.Label(f, text=l2, font=("Sans", 8), bg=surface, fg=muted).grid(row=row_idx * 2, column=1, sticky="w", padx=(10, 0))
+            tk.Entry(f, textvariable=v1, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Sans", 9)).grid(
+                row=row_idx * 2 + 1, column=0, sticky="ew", ipady=5, pady=(2, 8)
             )
+            tk.Entry(
+                f,
+                textvariable=v2,
+                show="•" if "key" in l2.lower() else "",
+                bg=bg,
+                fg=fg,
+                insertbackground=fg,
+                relief=tk.FLAT,
+                font=("Monospace", 9),
+            ).grid(row=row_idx * 2 + 1, column=1, sticky="ew", ipady=5, padx=(10, 0), pady=(2, 8))
 
-    # LOCAL: Ollama Card
-    ollama_cfg = config.providers.get("ollama")
-    ollama_url = ollama_cfg.base_url if ollama_cfg and ollama_cfg.base_url else "http://127.0.0.1:11434"
-    ollama_card = tk.Frame(
-        section_meta["local"]["grid"],
-        bg="#102927",
-        padx=14,
-        pady=12,
-        highlightbackground="#286d61",
-        highlightthickness=1,
-    )
-    otop = tk.Frame(ollama_card, bg="#102927")
-    otop.pack(fill=tk.X)
-    tk.Label(otop, text="⌘", bg="#174b43", fg="#a3ffe5", font=("Sans", 11, "bold"), width=3, pady=4).pack(side=tk.LEFT, padx=(0, 10))
-    ocol = tk.Frame(otop, bg="#102927")
-    ocol.pack(side=tk.LEFT, fill=tk.X, expand=True)
-    tk.Label(ocol, text="Ollama Local", font=("Sans", 10, "bold"), bg="#102927", fg=fg).pack(anchor="w")
-    tk.Label(ocol, text=f"ollama · {ollama_url}", font=("Sans", 8), bg="#102927", fg=muted).pack(anchor="w")
-    tk.Label(otop, text="Local runtime", font=("Sans", 8, "bold"), bg="#102c30", fg=good_fg, padx=8, pady=3).pack(side=tk.RIGHT)
-    tk.Label(
-        ollama_card,
-        text="Use installed Ollama models privately on your own machine. No API key required.",
-        font=("Sans", 8),
-        bg="#102927",
-        fg=muted,
-    ).pack(anchor="w", pady=(8, 6))
-
-    omrow = tk.Frame(ollama_card, bg="#102927")
-    omrow.pack(fill=tk.X, pady=(2, 8))
-    omrow.columnconfigure(0, weight=1)
-    omrow.columnconfigure(1, weight=1)
-    tk.Label(omrow, text="Installed model", font=("Sans", 8), bg="#102927", fg=muted).grid(row=0, column=0, sticky="w")
-    tk.Label(omrow, text="Runtime URL", font=("Sans", 8), bg="#102927", fg=muted).grid(row=0, column=1, sticky="w", padx=(8, 0))
-    ollama_model_var = tk.StringVar(value=(ollama_cfg.default_model if ollama_cfg and ollama_cfg.default_model else "qwen3:4b"))
-    ollama_combo = ttk.Combobox(omrow, textvariable=ollama_model_var, values=[ollama_model_var.get()], style="Azerox.TCombobox")
-    ollama_combo.grid(row=1, column=0, sticky="ew")
-    tk.Entry(omrow, textvariable=tk.StringVar(value=ollama_url), state="readonly", readonlybackground=input_bg, fg=muted, relief=tk.FLAT, font=("Monospace", 9)).grid(
-        row=1, column=1, sticky="ew", ipady=3, padx=(8, 0)
-    )
-    ollama_status_lbl = tk.Label(ollama_card, text="Ready to check local runtime", font=("Sans", 8), bg="#102927", fg=muted)
-
-    def _check_ollama(*, refresh: bool = False) -> None:
-        ollama_status_lbl.config(text="Checking local runtime...", fg=gold_fg)
-
-        def _worker() -> None:
-            models: list[str] = []
-            try:
-                reg = build_registry(config, vault)
-                prov = reg.get("ollama")
-                if prov is None:
-                    ok, msg = False, "Provider disabled"
-                else:
-                    h = asyncio.run(prov.health_check())
-                    ok, msg = h.healthy, h.message
-                    if ok and refresh:
-                        models = [m.id for m in asyncio.run(prov.list_models())]
-            except Exception as exc:
-                ok, msg = False, str(exc)
-
-            def _upd() -> None:
-                if not root.winfo_exists():
-                    return
-                if ok:
-                    ollama_status_lbl.config(text="Runtime connected", fg=good_fg)
-                    if models:
-                        ollama_combo.configure(values=models)
-                        if ollama_model_var.get() not in models:
-                            ollama_model_var.set(models[0])
-                else:
-                    ollama_status_lbl.config(text=f"Error: {msg[:56]}", fg=danger_fg)
-
-            root.after(0, _upd)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    obtn = tk.Frame(ollama_card, bg="#102927")
-    obtn.pack(fill=tk.X)
-    tk.Button(obtn, text="Use local model", command=lambda: _save_active_provider("ollama", ollama_model_var.get().strip()), **primary_btn_opts).pack(side=tk.LEFT, padx=(0, 6))
-    tk.Button(obtn, text="Check runtime", command=lambda: _check_ollama(refresh=False), **btn_opts).pack(side=tk.LEFT, padx=(0, 6))
-    tk.Button(obtn, text="Refresh models", command=lambda: _check_ollama(refresh=True), **btn_opts).pack(side=tk.LEFT)
-    ollama_status_lbl.pack(anchor="w", pady=(6, 0))
-
-    cards.append(
-        {
-            "id": "ollama",
-            "group": "local",
-            "frame": ollama_card,
-            "search_blob": f"ollama local {ollama_url}".lower(),
-        }
-    )
-
-    # ＋ Add another AI source Panel
-    add_panel = tk.Frame(container, bg=panel_bg, padx=16, pady=14, highlightbackground=border, highlightthickness=1)
-    add_panel.pack(fill=tk.X, pady=(16, 10))
-    tk.Label(add_panel, text="＋ Add another AI source", font=("Sans", 11, "bold"), bg=panel_bg, fg=fg).grid(
-        row=0, column=0, columnspan=2, sticky="w"
-    )
-    tk.Label(add_panel, text="Create a custom provider card for an endpoint not listed above.", font=("Sans", 9), bg=panel_bg, fg=muted).grid(
-        row=1, column=0, columnspan=2, sticky="w", pady=(2, 10)
-    )
-
-    new_name_var = tk.StringVar()
-    new_id_var = tk.StringVar()
-    new_url_var = tk.StringVar(value="https://")
-    new_model_var = tk.StringVar()
-    new_key_var = tk.StringVar()
-
-    for r, (lbl1, var1, lbl2, var2) in enumerate(
-        (
-            ("Provider display name", new_name_var, "Source ID", new_id_var),
-            ("Model ID", new_model_var, "API key (optional)", new_key_var),
-        ),
-        start=2,
-    ):
-        tk.Label(add_panel, text=lbl1, font=("Sans", 8), bg=panel_bg, fg=muted).grid(row=r * 2 - 2, column=0, sticky="w")
-        tk.Label(add_panel, text=lbl2, font=("Sans", 8), bg=panel_bg, fg=muted).grid(row=r * 2 - 2, column=1, sticky="w", padx=(10, 0))
-        tk.Entry(add_panel, textvariable=var1, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Sans", 9)).grid(
-            row=r * 2 - 1, column=0, sticky="ew", ipady=4, pady=(2, 6)
+        tk.Label(f, text="Base URL", font=("Sans", 8), bg=surface, fg=muted).grid(row=4, column=0, columnspan=2, sticky="w")
+        tk.Entry(f, textvariable=n_url, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 9)).grid(
+            row=5, column=0, columnspan=2, sticky="ew", ipady=5, pady=(2, 12)
         )
-        tk.Entry(
-            add_panel,
-            textvariable=var2,
-            show="•" if "key" in lbl2.lower() else "",
-            bg=input_bg,
-            fg=fg,
-            insertbackground=fg,
-            relief=tk.FLAT,
-            font=("Monospace", 9),
-        ).grid(row=r * 2 - 1, column=1, sticky="ew", ipady=4, padx=(10, 0), pady=(2, 6))
 
-    tk.Label(add_panel, text="Base URL", font=("Sans", 8), bg=panel_bg, fg=muted).grid(row=6, column=0, columnspan=2, sticky="w")
-    tk.Entry(add_panel, textvariable=new_url_var, bg=input_bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 9)).grid(
-        row=7, column=0, columnspan=2, sticky="ew", ipady=4, pady=(2, 8)
-    )
-    add_panel.columnconfigure(0, weight=1)
-    add_panel.columnconfigure(1, weight=1)
+        def _submit_add() -> None:
+            nonlocal changed
+            dname = n_name.get().strip()
+            sid = n_id.get().strip().lower().replace(" ", "_")
+            surl = n_url.get().strip()
+            smodel = n_model.get().strip() or "default-model"
+            skey = n_key.get().strip()
+            if not dname or not sid or not surl.startswith(("http://", "https://")):
+                messagebox.showwarning("Invalid Source", "Fill in Display name, Source ID, and http(s) Base URL.", parent=win)
+                return
+            if _get_prov(sid) is not None:
+                messagebox.showwarning("Duplicate ID", f"Source ID '{sid}' already exists.", parent=win)
+                return
+            config.providers[sid] = ProviderConfig(enabled=True, base_url=surl, default_model=smodel)
+            if skey:
+                vault.set_key(sid, skey, model=smodel)
+            save_config(config, config_dir=config_dir)
+            changed = True
+            providers_list.insert(
+                next((i for i, x in enumerate(providers_list) if x["g"] == "local"), len(providers_list)),
+                {
+                    "id": sid,
+                    "name": dname,
+                    "g": "custom",
+                    "ic": dname[:2].upper(),
+                    "host": surl.replace("https://", "").replace("http://", "").split("/")[0],
+                    "desc": "User-added custom endpoint.",
+                    "model": smodel,
+                    "url": surl,
+                    "ph": "API key (optional)",
+                    "env": f"{sid.upper()}_API_KEY",
+                    "editUrl": True,
+                    "custom": True,
+                    "added": True,
+                },
+            )
+            win.destroy()
+            _set_filter("all")
+            search_var.set("")
+            state["sel"] = sid
+            _render_chrome()
+            _render_list()
+            _render_detail()
 
-    def _add_source() -> None:
-        nonlocal changed
-        dname = new_name_var.get().strip()
-        sid = new_id_var.get().strip().lower().replace(" ", "_")
-        surl = new_url_var.get().strip()
-        smodel = new_model_var.get().strip() or "default-model"
-        skey = new_key_var.get().strip()
-        if not dname or not sid or not surl.startswith(("http://", "https://")):
-            messagebox.showwarning("Invalid Source", "Fill in Display name, Source ID, and http(s) Base URL.", parent=root)
-            return
-        config.providers[sid] = ProviderConfig(enabled=True, base_url=surl, default_model=smodel)
-        if skey:
-            vault.set_key(sid, skey, model=smodel)
-        save_config(config, config_dir=config_dir)
-        provider_combo.configure(values=["auto"] + sorted(set(config.providers.keys()) | {c["id"] for c in _PROVIDER_CATALOG}))
-        changed = True
-        _add_cloud_card(
-            {
-                "id": sid,
-                "name": dname,
-                "group": "custom",
-                "icon": "+",
-                "desc": "User-added custom endpoint.",
-                "url": surl,
-                "model": smodel,
-                "env": f"{sid.upper()}_API_KEY",
-            }
-        )
-        for v in (new_name_var, new_id_var, new_model_var, new_key_var):
-            v.set("")
-        new_url_var.set("https://")
-        _refresh_stats_and_filter()
+        m_btns = tk.Frame(win, bg=surface)
+        m_btns.pack(fill=tk.X, pady=(6, 0))
+        tk.Button(m_btns, text="Add source", command=_submit_add, **primary_btn_opts).pack(side=tk.RIGHT)
+        tk.Button(m_btns, text="Cancel", command=win.destroy, **btn_opts).pack(side=tk.RIGHT, padx=(0, 8))
 
-    add_btns = tk.Frame(add_panel, bg=panel_bg)
-    add_btns.grid(row=8, column=0, columnspan=2, sticky="e")
     tk.Button(
-        add_btns,
-        text="Clear",
-        command=lambda: [v.set("") for v in (new_name_var, new_id_var, new_model_var, new_key_var)] or new_url_var.set("https://"),
-        **btn_opts,
-    ).pack(side=tk.LEFT, padx=(0, 6))
-    tk.Button(add_btns, text="Add source", command=_add_source, **primary_btn_opts).pack(side=tk.LEFT)
+        sidebar,
+        text="+ Add custom source",
+        command=_open_add_modal,
+        bg=surface,
+        fg=muted,
+        activebackground=raised,
+        activeforeground=fg,
+        relief=tk.FLAT,
+        pady=7,
+        cursor="hand2",
+        font=("Sans", 9),
+        highlightbackground=line2,
+        highlightthickness=1,
+    ).pack(fill=tk.X, pady=(8, 0))
 
     # Footer
-    footer = tk.Frame(container, bg=bg)
-    footer.pack(fill=tk.X, pady=(10, 0))
+    foot = tk.Frame(app, bg=bg)
+    foot.pack(fill=tk.X, pady=(14, 0))
     tk.Label(
-        footer,
+        foot,
         text="Keys are encrypted locally in ~/.config/azerox/vault.enc (0600 permissions).",
         font=("Sans", 8),
         bg=bg,
         fg=muted,
     ).pack(side=tk.LEFT)
-    tk.Button(footer, text="Done / Close", command=root.destroy, **btn_opts).pack(side=tk.RIGHT)
+    tk.Button(foot, text="Done", command=root.destroy, **btn_opts).pack(side=tk.RIGHT)
 
-    _refresh_stats_and_filter()
+    _render_chrome()
+    _render_list()
+    _render_detail()
     root.mainloop()
     return changed
