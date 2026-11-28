@@ -579,6 +579,10 @@ def launch_key_setup_gui(
 
             def _toggle_key() -> None:
                 rev_state["show"] = not rev_state["show"]
+                if rev_state["show"] and not key_var.get():
+                    existing = vault.get_key(pid) or (os.environ.get(p.get("env", "")) if p.get("env") else None)
+                    if existing:
+                        key_var.set(existing)
                 kentry.config(show="" if rev_state["show"] else "•")
                 rev_btn.config(text="Hide" if rev_state["show"] else "Show")
 
