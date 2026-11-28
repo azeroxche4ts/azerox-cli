@@ -371,8 +371,8 @@ def test_per_call_timeout_fails_over_to_next_provider(tmp_path: Path) -> None:
         workspace=tmp_path,
         config_dir=tmp_path / "cfg",
         data_dir=tmp_path / "data",
-        provider_override="openai",
-        model_override="gpt-4o-mini",
+        provider_override="auto",
+        model_override="auto",
         ui=TerminalUI(console=Console(quiet=True)),
         transport=httpx.MockTransport(handler),
     )

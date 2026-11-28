@@ -133,28 +133,23 @@ class ModelRouter:
         primary_model = self.config.default_model
 
         # 1b. "auto" provider automatically selects best provider & model per task/role
+        # (and collaborates across multiple keyed cloud providers when available)
         if primary_prov == "auto":
+            keyed_cloud = self.configured_cloud_providers()
+            if (
+                self.config.multi_provider_routing
+                and len(keyed_cloud) >= 2
+                and role_key not in (AgentRole.ORCHESTRATOR.value, AgentRole.PLANNER.value)
+            ):
+                collab_prov = self._select_collaborative_provider(role_key, keyed_cloud)
+                return RouteDecision(
+                    provider_name=collab_prov,
+                    model=self._default_model_for(collab_prov),
+                    reason=f"multi-provider:{role_key}",
+                )
             return self.select_for_work(role_key)
 
-        # 2. Multi-provider collaboration when 2+ cloud API keys are configured
-        keyed_cloud = self.configured_cloud_providers()
-        if (
-            self.config.multi_provider_routing
-            and len(keyed_cloud) >= 2
-            and role_key not in (AgentRole.ORCHESTRATOR.value, AgentRole.PLANNER.value)
-        ):
-            collab_prov = self._select_collaborative_provider(role_key, keyed_cloud)
-            if collab_prov == primary_prov and primary_model != "auto":
-                collab_model = primary_model
-            else:
-                collab_model = self._default_model_for(collab_prov)
-            return RouteDecision(
-                provider_name=collab_prov,
-                model=collab_model,
-                reason=f"multi-provider:{role_key}",
-            )
-
-        # 3. Primary configured provider/model ("auto" model picks best default for primary_prov)
+        # 2. Specific provider selected: stay strictly on that provider
         prov_obj = self.registry.get(primary_prov)
         if prov_obj is not None and self._provider_has_credentials(prov_obj):
             resolved_model = self._default_model_for(primary_prov) if primary_model == "auto" else primary_model
@@ -164,8 +159,9 @@ class ModelRouter:
                 reason=f"auto-model:{primary_prov}" if primary_model == "auto" else "primary-config",
             )
 
-        # 4. Any keyed cloud provider if primary lacks credentials
-        if keyed_cloud:
+        # If specific provider lacks credentials, only fall back when auto is selected
+        keyed_cloud = self.configured_cloud_providers()
+        if primary_prov == "auto" and keyed_cloud:
             alt_prov = keyed_cloud[0]
             return RouteDecision(
                 provider_name=alt_prov,
@@ -207,6 +203,9 @@ class ModelRouter:
             prov_obj = self.registry.get("gemini")
             if prov_obj is not None:
                 return prov_obj, "gemini-2.5-flash"
+
+        if self.config.default_provider.lower() != "auto":
+            return None
 
         preferred = list(_ROLE_PROVIDER_AFFINITY.get(role_key, ()))
         candidates: list[str] = []

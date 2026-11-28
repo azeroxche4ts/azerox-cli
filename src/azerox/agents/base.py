@@ -101,6 +101,11 @@ class BaseAgent:
                     except Exception as exc:
                         if isinstance(exc, asyncio.CancelledError):
                             raise
+                        if (
+                            self.router.config.default_provider.lower() != "auto"
+                            and self.router.config.default_model.lower() != "auto"
+                        ):
+                            raise
                         nxt = self.router.next_fallback(
                             self.role,
                             tried,

@@ -194,6 +194,11 @@ class MultiAgentOrchestrator:
                     resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
                     break
                 except Exception as exc:
+                    if (
+                        self.router.config.default_provider.lower() != "auto"
+                        and self.router.config.default_model.lower() != "auto"
+                    ):
+                        raise
                     nxt = self.router.next_fallback(
                         AgentRole.PLANNER,
                         tried,
