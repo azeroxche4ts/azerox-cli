@@ -66,3 +66,25 @@ def test_tokens_slash_commands(tmp_path: Path) -> None:
         assert await app.handle_input("/usage history") is True
 
     asyncio.run(_run())
+
+
+def test_usage_and_tokens_gui_invoked(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    async def _run() -> None:
+        ui = TerminalUI(console=Console(quiet=True))
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+        )
+        await app.initialize()
+        with patch("azerox.app.launch_usage_tokens_gui") as mocked:
+            assert await app.handle_input("/usage gui") is True
+            assert await app.handle_input("/tokens gui") is True
+            assert mocked.call_count == 2
+            assert mocked.call_args_list[0].kwargs["initial_tab"] == "usage"
+            assert mocked.call_args_list[1].kwargs["initial_tab"] == "tokens"
+
+    asyncio.run(_run())

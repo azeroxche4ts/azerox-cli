@@ -47,6 +47,7 @@ from azerox.tools.shell import run_command_async
 from azerox.tools.toolbox import Toolbox
 from azerox.ui.key_gui import launch_key_setup_gui
 from azerox.ui.terminal import PROMPT_RED_STYLE, UI_THEMES, PipelineMonitor, SlashCommandCompleter, TerminalUI
+from azerox.ui.usage_gui import launch_usage_tokens_gui
 from azerox.workspace.patches import PatchManager, resolve_workspace_path
 from azerox.workspace.scanner import WorkspaceScanner, find_project_root
 
@@ -1605,13 +1606,43 @@ class AzeroxApp:
         return None
 
     async def _handle_usage(self, args: list[str]) -> None:
+        import os
         from datetime import datetime, timezone
         from azerox.ui.key_gui import classify_provider_tier
 
         if not args:
+            if self.ui.is_interactive and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                try:
+                    launch_usage_tokens_gui(
+                        self.config,
+                        self.store,
+                        self.session_id,
+                        initial_tab="usage",
+                        workspace=self.workspace,
+                        workspace_brief=self.orchestrator._workspace_brief(),
+                        history_messages=self.orchestrator.history,
+                    )
+                    return
+                except RuntimeError:
+                    pass
             sub = "all"
         else:
             sub = args[0].lower()
+
+        if sub == "gui":
+            try:
+                launch_usage_tokens_gui(
+                    self.config,
+                    self.store,
+                    self.session_id,
+                    initial_tab="usage",
+                    workspace=self.workspace,
+                    workspace_brief=self.orchestrator._workspace_brief(),
+                    history_messages=self.orchestrator.history,
+                )
+            except RuntimeError as exc:
+                self.ui.print_error(str(exc))
+            return
 
         if sub in ("today", "week", "month", "all"):
             since_iso = self._since_iso_for(sub)
@@ -1825,10 +1856,27 @@ class AzeroxApp:
         )
 
     async def _handle_tokens(self, args: list[str]) -> None:
+        import os
+
         if not args:
+            if self.ui.is_interactive and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                try:
+                    launch_usage_tokens_gui(
+                        self.config,
+                        self.store,
+                        self.session_id,
+                        initial_tab="tokens",
+                        workspace=self.workspace,
+                        workspace_brief=self.orchestrator._workspace_brief(),
+                        history_messages=self.orchestrator.history,
+                    )
+                    return
+                except RuntimeError:
+                    pass
             choice = await self.ui.select_option(
                 "AZEROX Token & Context Inspector",
                 [
+                    ("gui", "Open Graphical Inspector", "Visual /usage & /tokens dashboard window"),
                     ("current", "Current Request & Context", "Input/output tokens and context utilization"),
                     ("prompt", "Prompt Breakdown", "System, history, and workspace context token estimates"),
                     ("context", "Context Window", "Context limit, used capacity, and remaining space"),
@@ -1841,6 +1889,21 @@ class AzeroxApp:
             sub = choice or "current"
         else:
             sub = args[0].lower()
+
+        if sub == "gui":
+            try:
+                launch_usage_tokens_gui(
+                    self.config,
+                    self.store,
+                    self.session_id,
+                    initial_tab="tokens",
+                    workspace=self.workspace,
+                    workspace_brief=self.orchestrator._workspace_brief(),
+                    history_messages=self.orchestrator.history,
+                )
+            except RuntimeError as exc:
+                self.ui.print_error(str(exc))
+            return
 
         ctx_window = 32768
         active_prov = self.config.default_provider
