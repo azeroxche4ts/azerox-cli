@@ -466,7 +466,7 @@ class AzeroxApp:
 
         if cmd == "/provider":
             if not args:
-                providers = sorted(self.registry.all_providers().items())
+                providers = [(n, p) for n, p in sorted(self.registry.all_providers().items()) if n != "auto"]
                 options = [
                     (
                         "auto",
@@ -910,6 +910,8 @@ class AzeroxApp:
                 self._redraw_top_banner()
                 self.ui.print_info(f"Default model set to {self.config.default_model}")
                 return
+        elif self.config.default_provider == "auto":
+            target_provider = "auto"
         elif self.registry.get(self.config.default_provider) is not None:
             target_provider = self.config.default_provider
 
@@ -922,15 +924,7 @@ class AzeroxApp:
         # Build categorized MODELS rows for the specified/active provider (or all if requested)
         cat_rows: dict[ProviderCategory, list[list[str]]] = {c: [] for c in ordered_categories}
         model_options: list[tuple[str, str, str]] = []
-        if target_provider is not None:
-            model_options.append(
-                (
-                    f"{target_provider}::auto",
-                    f"{target_provider}/auto",
-                    f"AUTO • Auto-select best model for {target_provider}",
-                )
-            )
-        else:
+        if target_provider == "auto":
             model_options.append(
                 (
                     "auto::auto",
@@ -938,11 +932,29 @@ class AzeroxApp:
                     "AUTO • Auto-select best provider & model per task",
                 )
             )
-        providers_iter = (
-            [(target_provider, self.registry.get(target_provider))]
-            if target_provider is not None and self.registry.get(target_provider) is not None
-            else sorted(self.registry.all_providers().items())
-        )
+            providers_iter = []
+        else:
+            if target_provider is not None:
+                model_options.append(
+                    (
+                        f"{target_provider}::auto",
+                        f"{target_provider}/auto",
+                        f"AUTO • Auto-select best model for {target_provider}",
+                    )
+                )
+            else:
+                model_options.append(
+                    (
+                        "auto::auto",
+                        "auto/auto",
+                        "AUTO • Auto-select best provider & model per task",
+                    )
+                )
+            providers_iter = (
+                [(target_provider, self.registry.get(target_provider))]
+                if target_provider is not None and self.registry.get(target_provider) is not None
+                else sorted(self.registry.all_providers().items())
+            )
         max_per_provider = 50 if target_provider is not None else 12
         for name, prov in providers_iter:
             if prov is None or prov.category not in cat_rows:

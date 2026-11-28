@@ -178,7 +178,7 @@ def launch_key_setup_gui(
                 item["models"].insert(0, item["model"])
         providers_list.append(item)
 
-    known_ids = {p["id"] for p in providers_list}
+    known_ids = {p["id"] for p in providers_list} | {"auto"}
     for extra_id in sorted(config.providers.keys()):
         if extra_id not in known_ids:
             pc = config.providers[extra_id]

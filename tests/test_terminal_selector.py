@@ -70,6 +70,11 @@ def test_interactive_selectors_for_mode_provider_models_keys(tmp_path: Path) -> 
         assert captured_options
         assert all(opt[0].startswith("gemini::") for opt in captured_options)
 
+        # When active provider is auto, /models only shows auto::auto (no other providers)
+        app.config.default_provider = "auto"
+        assert await app.handle_input("/models") is True
+        assert [opt[0] for opt in captured_options] == ["auto::auto"]
+
         # /models <provider> filters to that specified provider
         assert await app.handle_input("/models anthropic") is True
         assert captured_options

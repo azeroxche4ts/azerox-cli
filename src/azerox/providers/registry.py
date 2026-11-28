@@ -130,7 +130,7 @@ def build_registry(
             ),
         )
 
-    builtin_names = {"ollama", "openai", "anthropic", "gemini", "openrouter"}
+    builtin_names = {"ollama", "openai", "anthropic", "gemini", "openrouter", "auto"}
     for extra_name, extra_cfg in prov_cfgs.items():
         if extra_name in builtin_names or not extra_cfg.enabled:
             continue
