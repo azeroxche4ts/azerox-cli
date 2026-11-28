@@ -32,3 +32,14 @@ def test_cli_setup_invokes_gui() -> None:
         result = runner.invoke(main, ["--setup"])
     assert result.exit_code == 0
     mocked.assert_called_once()
+
+
+def test_classify_provider_tier() -> None:
+    from azerox.ui.key_gui import classify_provider_tier
+
+    assert classify_provider_tier("openai") == "PAID"
+    assert classify_provider_tier("anthropic") == "PAID"
+    assert classify_provider_tier("gemini") == "FREE"
+    assert classify_provider_tier("groq") == "FREE"
+    assert classify_provider_tier("openai_compatible") == "CUSTOM"
+    assert classify_provider_tier("ollama") == "LOCAL"

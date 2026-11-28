@@ -140,7 +140,7 @@ def test_agent_catalog_200_complete() -> None:
     assert len(search_agent_catalog("Cybersecurity")) >= 1
 
 
-def test_execution_plan_emitted_once_with_loading_symbol(tmp_path: Path) -> None:
+def test_realtime_step_progress_line_by_line(tmp_path: Path) -> None:
     import asyncio
     import io
     import httpx
@@ -151,9 +151,11 @@ def test_execution_plan_emitted_once_with_loading_symbol(tmp_path: Path) -> None
     buf = io.StringIO()
     ui = TerminalUI(console=Console(file=buf, force_terminal=False))
     ui.print_step_checklist([("researcher", "Project Schedule Planning", "running")])
+    ui.print_step_checklist([("researcher", "Project Schedule Planning", "done")])
     rendered = buf.getvalue()
-    assert "Execution Plan" in rendered
+    assert "Execution Plan" not in rendered
     assert "⟳" in rendered
+    assert "✓" in rendered
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/tags":
@@ -181,8 +183,9 @@ def test_execution_plan_emitted_once_with_loading_symbol(tmp_path: Path) -> None
             session_id=app.session_id,
             on_checklist=calls.append,
         )
-        assert len(calls) == 1
+        assert len(calls) >= 2
         assert calls[0][0][2] == "running"
+        assert calls[-1][0][2] == "done"
 
     asyncio.run(_run())
 
@@ -233,6 +236,116 @@ def test_activity_shows_only_agent_name(tmp_path: Path) -> None:
     assert "planner" in out
     assert "Running on" not in out
     assert "Rate limited" not in out
+
+
+def test_analyzer_runs_at_start_before_planner(tmp_path: Path) -> None:
+    import asyncio
+    import httpx
+    from rich.console import Console
+    from azerox.app import AzeroxApp
+    from azerox.ui.terminal import TerminalUI
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"content": "Analysis and result."}, "prompt_eval_count": 3, "eval_count": 3},
+            )
+        return httpx.Response(404)
+
+    app = AzeroxApp(
+        workspace=tmp_path,
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        ui=TerminalUI(console=Console(quiet=True)),
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def _run() -> None:
+        await app.initialize()
+        seen_roles: list[str] = []
+
+        def _capture(role: str, _msg: str) -> None:
+            r = role.lower()
+            if not seen_roles or seen_roles[-1] != r:
+                seen_roles.append(r)
+
+        await app.orchestrator.execute_goal(
+            "analyze this project",
+            session_id=app.session_id,
+            on_activity=_capture,
+        )
+        assert seen_roles[0] == "analyzer"
+        assert "planner" in seen_roles
+
+    asyncio.run(_run())
+
+
+def test_auto_provider_redirects_on_failure(tmp_path: Path) -> None:
+    import asyncio
+    import httpx
+    from rich.console import Console
+    from azerox.app import AzeroxApp
+    from azerox.ui.terminal import TerminalUI
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "openai.com" in str(request.url):
+            return httpx.Response(429, json={"error": {"message": "rate limited"}})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"content": "Recovered via ollama."}, "prompt_eval_count": 4, "eval_count": 4},
+            )
+        return httpx.Response(404)
+
+    app = AzeroxApp(
+        workspace=tmp_path,
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        provider_override="auto",
+        model_override="auto",
+        ui=TerminalUI(console=Console(quiet=True)),
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def _run() -> None:
+        app.vault.set_key("openai", "sk-test-123456")
+        app._refresh_gateway()
+        await app.initialize()
+        report = await app.orchestrator.execute_goal("hi", session_id=app.session_id)
+        assert report.success is True
+        assert "Recovered via ollama." in report.summary
+
+    asyncio.run(_run())
+
+
+def test_pipeline_monitor_renders_pipeline_and_agent_events() -> None:
+    import io
+    from rich.console import Console
+    from azerox.ui.terminal import PipelineMonitor
+
+    mon = PipelineMonitor()
+    mon.set_stage("ANALYZER", "Task understood", "done")
+    mon.set_stage("PLANNER", "Execution plan generated", "done")
+    mon.set_stage("RESEARCHER", "Finding mode definitions", "running", attempt=2)
+    mon.set_stage("VERIFIER", "Waiting for research", "pending")
+    mon.add_event("analyzer", "Task classified")
+    mon.add_event("planner", "3 subtasks created")
+    mon.add_event("researcher", "Retrying with updated strategy")
+
+    buf = io.StringIO()
+    Console(file=buf, width=90, force_terminal=False).print(mon.render())
+    out = buf.getvalue()
+    assert "PIPELINE" in out
+    assert "AGENT EVENTS" in out
+    assert "ANALYZER" in out
+    assert "[attempt 2]" in out
+    assert "Task classified" in out
+    assert "Retrying with updated strategy" in out
 
 
 def test_cli_help_and_version() -> None:

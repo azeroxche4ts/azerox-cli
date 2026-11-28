@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from datetime import datetime
 import getpass
 import sys
 from collections.abc import Iterable
@@ -16,9 +18,11 @@ from prompt_toolkit.layout.containers import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import DynamicStyle, Style as PTStyle
 from rich import box
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
@@ -155,6 +159,98 @@ class SlashCommandCompleter(Completer):
                 )
 
 
+class PipelineMonitor:
+    """Renders a live two-section PIPELINE + AGENT EVENTS panel."""
+
+    def __init__(self, border_style: str = "#b3122d", accent_style: str = "#ff6b81", primary_style: str = "#ff2e4c") -> None:
+        self.border_style = border_style
+        self.accent_style = accent_style
+        self.primary_style = primary_style
+        self.stages: list[dict[str, object]] = []
+        self.events: list[tuple[str, str, str]] = []
+
+    def set_stage(self, role: str, detail: str, status: str, attempt: int = 1) -> None:
+        key = role.strip().upper()
+        for st in self.stages:
+            if st["role"] == key and st["detail"] == detail:
+                st["status"] = status
+                st["attempt"] = attempt
+                return
+        for st in self.stages:
+            if st["role"] == key and st["status"] in ("pending", "running"):
+                st["detail"] = detail
+                st["status"] = status
+                st["attempt"] = attempt
+                return
+        self.stages.append({"role": key, "detail": detail, "status": status, "attempt": attempt})
+
+    def sync_steps(self, steps: list[tuple[str, str, str]]) -> None:
+        # Preserve pre-plan stages (ANALYZER/PLANNER) and sync execution steps
+        prefix = [s for s in self.stages if s["role"] in ("ANALYZER", "PLANNER")]
+        synced: list[dict[str, object]] = list(prefix)
+        existing_attempts = {
+            (str(s["role"]), str(s["detail"])): int(s.get("attempt", 1))
+            for s in self.stages
+        }
+        for role, title, status in steps:
+            rkey = role.strip().upper()
+            prev_att = existing_attempts.get((rkey, title), 1)
+            synced.append({"role": rkey, "detail": title, "status": status, "attempt": prev_att})
+        self.stages = synced
+
+    def add_event(self, role: str, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        short_msg = " ".join(message.strip().split())
+        if len(short_msg) > 72:
+            short_msg = short_msg[:69] + "..."
+        self.events.append((ts, role.strip().lower(), short_msg))
+        if len(self.events) > 8:
+            self.events = self.events[-8:]
+
+    def render(self) -> Panel:
+        p_lines: list[Text] = [Text("PIPELINE", style=f"bold {self.accent_style}")]
+        for st in self.stages:
+            status = str(st["status"])
+            role = str(st["role"])
+            detail = str(st["detail"])
+            attempt = int(st.get("attempt", 1))
+            if status == "done":
+                icon, icon_style, text_style = "✓", "bold #2ecc71", "white"
+            elif status == "running":
+                icon, icon_style, text_style = "⟳", f"bold {self.primary_style}", "bold white"
+            elif status in ("failed", "cancelled"):
+                icon, icon_style, text_style = "✗", "bold #ff3b30", "#ff3b30"
+            else:
+                icon, icon_style, text_style = "◷", "dim #9aa0a6", "dim"
+
+            suffix = f" [attempt {attempt}]" if attempt > 1 else ""
+            row = Text(" ")
+            row.append(f"{icon} ", style=icon_style)
+            row.append(f"{role:<11} ", style=f"bold {text_style}" if status == "running" else text_style)
+            row.append(f"{detail}{suffix}", style=text_style)
+            p_lines.append(row)
+
+        e_lines: list[Text] = [Text("AGENT EVENTS", style=f"bold {self.accent_style}")]
+        for ts, role, msg in self.events:
+            row = Text(" ")
+            row.append(f"{ts}  ", style="dim #9aa0a6")
+            row.append(f"{role:<10} ", style=self.accent_style)
+            row.append(msg, style="white")
+            e_lines.append(row)
+
+        content = Group(
+            *p_lines,
+            Rule(style=self.border_style),
+            *e_lines,
+        )
+        return Panel(
+            content,
+            box=box.ROUNDED,
+            border_style=self.border_style,
+            padding=(0, 1),
+        )
+
+
 class TerminalUI:
     """Themed Rich & prompt_toolkit terminal interface for AZEROX."""
 
@@ -219,8 +315,7 @@ class TerminalUI:
         )
 
     def print_step_checklist(self, steps: list[tuple[str, str, str]]) -> None:
-        """Render an Antigravity-style live step checklist: [(role, title, status), ...]."""
-        lines: list[str] = []
+        """Render step status lines: [(role, title, status), ...]."""
         for role, title, status in steps:
             if status == "done":
                 icon = "[az.ok]✓[/]"
@@ -234,16 +329,7 @@ class TerminalUI:
             else:
                 icon = "[az.muted]○[/]"
                 style = "az.muted"
-            lines.append(f"  {icon} [{style}]{title}[/] [az.accent]({role})[/]")
-
-        self.console.print(
-            Panel(
-                "\n".join(lines) or "[az.muted]No steps[/]",
-                title="[az.primary]Execution Plan[/]",
-                border_style=self.palette["border"],
-                padding=(0, 1),
-            )
-        )
+            self.console.print(f"  {icon} [{style}]{title}[/] [az.accent]({role})[/]")
 
     def print_activity(self, role: str, message: str = "") -> None:
         if message:

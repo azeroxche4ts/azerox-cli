@@ -57,7 +57,7 @@ def _parse_frontmatter(skill_md: Path) -> tuple[str, str]:
 
 
 class SkillManager:
-    """Manages installed skills across AZEROX, workspace, ~/.agents, and ~/.gemini."""
+    """Manages skills installed inside AZEROX (~/.config/azerox/skills and workspace .azerox/skills)."""
 
     def __init__(
         self,
@@ -81,9 +81,6 @@ class SkillManager:
         ]
         if self.workspace is not None:
             roots.append(("workspace", self.workspace / ".azerox" / "skills"))
-        home = Path.home()
-        roots.append(("agents", home / ".agents" / "skills"))
-        roots.append(("gemini", home / ".gemini" / "config" / "skills"))
         return roots
 
     def list_skills(self) -> list[SkillInfo]:

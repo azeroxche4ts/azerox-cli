@@ -193,25 +193,16 @@ class MultiAgentOrchestrator:
                 try:
                     resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
                     break
-                except ProviderError as exc:
-                    switched = False
-                    if provider.name == "gemini" and model != "gemini-2.5-flash" and (provider.name, "gemini-2.5-flash") not in tried:
-                        model = "gemini-2.5-flash"
-                        switched = True
-                    if not switched:
-                        candidates = list(self.router.configured_cloud_providers())
-                        if self.router.config.fallback_provider and self.router.config.fallback_provider not in candidates:
-                            candidates.append(self.router.config.fallback_provider)
-                        for alt_name in candidates:
-                            alt_prov = self.router.registry.get(alt_name)
-                            alt_model = self.router._default_model_for(alt_name)
-                            if alt_prov is not None and (alt_name, alt_model) not in tried:
-                                provider = alt_prov
-                                model = alt_model
-                                switched = True
-                                break
-                    if not switched:
+                except Exception as exc:
+                    nxt = self.router.next_fallback(
+                        AgentRole.PLANNER,
+                        tried,
+                        current_provider=provider.name,
+                        current_model=model,
+                    )
+                    if nxt is None:
                         raise
+                    provider, model = nxt
                     if on_activity:
                         on_activity("ASSISTANT", f"Provider error ({exc}), switching to {provider.name}/{model}")
             usage = resp.usage
@@ -260,6 +251,8 @@ class MultiAgentOrchestrator:
         self,
         goal: str,
         on_activity: ActivityCallback | None = None,
+        *,
+        analysis_context: str = "",
     ) -> list[TaskNode]:
         """Analyze the user's request and produce a tailored plan (1 to 5 tasks)."""
         if on_activity:
@@ -278,9 +271,11 @@ class MultiAgentOrchestrator:
             if self.config.execution_mode.value == "plan"
             else ""
         )
+        analysis_block = f"[Initial Analysis]\n{analysis_context[:1500]}\n\n" if analysis_context else ""
         plan_prompt = (
             f"{self._workspace_brief()}\n\n"
             f"{history_ctx}"
+            f"{analysis_block}"
             f"{plan_mode_note}"
             f"User request: {goal}\n\n"
             "First analyze what the user is actually asking:\n"
@@ -358,13 +353,34 @@ class MultiAgentOrchestrator:
                 on_activity=on_activity,
             )
 
-        # Stages 1-4: Input -> Understanding -> Prompt Optimization -> Intent & Risk Classification
+        # Stages 1-4: Input -> Understanding -> Prompt Optimization -> Intent & Risk Classification -> Initial Analysis
         ws_brief = self._workspace_brief()
         understanding = MultiStagePipeline.understand_input(goal, ws_brief)
         classification = MultiStagePipeline.classify_intent(understanding.cleaned_command)
         optimized_goal = MultiStagePipeline.optimize_prompt(understanding, ws_brief)
 
-        nodes = await self.plan_goal(optimized_goal, on_activity=on_activity)
+        total_usage = TokenUsage()
+        analysis_context = ""
+        analyzer_cfg = self.config.agents.get(AgentRole.ANALYZER.value)
+        if analyzer_cfg is None or analyzer_cfg.enabled:
+            MultiStagePipeline.emit_stage(
+                on_activity,
+                "ANALYZER",
+                "Task classified",
+            )
+            analysis_context = (
+                f"Category: {classification.category} | Complexity: {classification.complexity} | "
+                f"Risk: {classification.risk} | Recommended roles: {', '.join(classification.recommended_roles)}\n"
+                f"Required tools: {', '.join(classification.required_tools)}"
+            )
+
+        nodes = await self.plan_goal(optimized_goal, on_activity=on_activity, analysis_context=analysis_context)
+        if nodes:
+            MultiStagePipeline.emit_stage(
+                on_activity,
+                "PLANNER",
+                f"{len(nodes)} subtask(s) created",
+            )
         if not nodes and getattr(self, "_last_direct_answer", None):
             answer = self._last_direct_answer or ""
             self._last_direct_answer = None
@@ -378,15 +394,10 @@ class MultiAgentOrchestrator:
             )
         graph = TaskGraph(nodes)
 
-        checklist_emitted = False
-
         def _emit_checklist() -> None:
-            nonlocal checklist_emitted
-            if on_checklist is not None and not checklist_emitted:
-                checklist_emitted = True
+            if on_checklist is not None:
                 on_checklist([(n.role, n.title, str(n.status.value)) for n in graph.nodes.values()])
 
-        total_usage = TokenUsage()
         results: list[AgentResult] = []
         ws_brief = self._workspace_brief()
         matched_skills = self.skills.match_for_goal(goal, limit=2) if self.skills is not None else []
@@ -452,7 +463,11 @@ class MultiAgentOrchestrator:
                 )
 
             if not res.success:
+                node.status = TaskStatus.FAILED
+                _emit_checklist()
                 raise RuntimeError(res.output)
+            node.status = TaskStatus.DONE
+            _emit_checklist()
             return res.output
 
         scheduler = TaskScheduler(
@@ -470,9 +485,11 @@ class MultiAgentOrchestrator:
                 "VERIFIER",
                 f"Detected {len(verification.failed_node_ids)} failed subtask(s); running targeted retry",
             )
-            for nid in verification.failed_node_ids:
-                node = graph.nodes.get(nid)
-                if node is not None and node.status == TaskStatus.FAILED:
+            for node in graph.nodes.values():
+                if node.id in verification.failed_node_ids and node.status == TaskStatus.FAILED:
+                    node.status = TaskStatus.PENDING
+                    node.error = ""
+                elif node.status == TaskStatus.CANCELLED:
                     node.status = TaskStatus.PENDING
                     node.error = ""
             await scheduler.run(graph, _run_node)

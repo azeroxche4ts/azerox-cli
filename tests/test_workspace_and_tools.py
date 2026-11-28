@@ -81,3 +81,23 @@ def test_shell_timeout_and_risk_classification(tmp_path: Path) -> None:
     ssrf_res = asyncio.run(tb.execute("fetch_url", {"url": "http://169.254.169.254/latest/meta-data/"}))
     assert ssrf_res.ok is False
     assert "Blocked" in ssrf_res.error
+
+
+def test_autonomous_mode_allows_outside_workspace_paths(tmp_path: Path) -> None:
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    outside = tmp_path / "outside.html"
+    outside.write_text("<h1>Old</h1>", encoding="utf-8")
+
+    # ASSISTED mode blocks outside paths
+    assisted_tb = Toolbox(ws, ApprovalManager(mode=ExecutionMode.ASSISTED), PatchManager(ws), WorkspaceScanner(ws))
+    blocked = asyncio.run(assisted_tb.execute("read_file", {"path": str(outside)}))
+    assert blocked.ok is False
+
+    # AUTONOMOUS mode allows reading, editing, and writing outside workspace
+    auto_tb = Toolbox(ws, ApprovalManager(mode=ExecutionMode.AUTONOMOUS), PatchManager(ws), WorkspaceScanner(ws))
+    r = asyncio.run(auto_tb.execute("read_file", {"path": str(outside)}))
+    assert r.ok is True and "Old" in r.output
+    e = asyncio.run(auto_tb.execute("edit_file", {"path": str(outside), "target": "Old", "replacement": "New"}))
+    assert e.ok is True
+    assert outside.read_text(encoding="utf-8") == "<h1>New</h1>"

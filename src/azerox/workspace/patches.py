@@ -22,16 +22,24 @@ class WorkspaceBoundaryError(PermissionError):
     """Raised when a path escapes the active workspace root."""
 
 
-def resolve_workspace_path(root: Path, user_path: str | Path) -> Path:
-    """Resolve `user_path` safely inside `root`, rejecting traversal outside `root`."""
+def resolve_workspace_path(root: Path, user_path: str | Path, *, allow_outside: bool = False) -> Path:
+    """Resolve `user_path` safely inside `root`, rejecting traversal unless `allow_outside=True`."""
     root_resolved = root.resolve()
-    candidate = Path(user_path)
+    candidate = Path(user_path).expanduser()
     target = candidate.resolve() if candidate.is_absolute() else (root_resolved / candidate).resolve()
-    try:
-        target.relative_to(root_resolved)
-    except ValueError as exc:
-        raise WorkspaceBoundaryError(f"Path '{user_path}' escapes workspace root '{root_resolved}'") from exc
+    if not allow_outside:
+        try:
+            target.relative_to(root_resolved)
+        except ValueError as exc:
+            raise WorkspaceBoundaryError(f"Path '{user_path}' escapes workspace root '{root_resolved}'") from exc
     return target
+
+
+def _display_rel_path(root: Path, target: Path) -> str:
+    try:
+        return str(target.relative_to(root.resolve()))
+    except ValueError:
+        return str(target)
 
 
 def unified_diff_text(rel_path: str, old_text: str, new_text: str) -> str:
@@ -65,9 +73,16 @@ class PatchManager:
         for k in [k for k, v in self.active_owners.items() if v == owner]:
             del self.active_owners[k]
 
-    def write_file(self, rel_or_abs: str | Path, content: str, owner: str = "system") -> FileChange:
-        target = resolve_workspace_path(self.root, rel_or_abs)
-        rel = str(target.relative_to(self.root.resolve()))
+    def write_file(
+        self,
+        rel_or_abs: str | Path,
+        content: str,
+        owner: str = "system",
+        *,
+        allow_outside: bool = False,
+    ) -> FileChange:
+        target = resolve_workspace_path(self.root, rel_or_abs, allow_outside=allow_outside)
+        rel = _display_rel_path(self.root, target)
         current = self.active_owners.get(rel)
         if current is not None and current != owner:
             raise WorkspaceBoundaryError(f"Conflict: '{rel}' is owned by '{current}', not '{owner}'.")
@@ -79,9 +94,17 @@ class PatchManager:
         self.history.append(change)
         return change
 
-    def edit_file(self, rel_or_abs: str | Path, target_text: str, replacement_text: str, owner: str = "system") -> FileChange:
-        target = resolve_workspace_path(self.root, rel_or_abs)
-        rel = str(target.relative_to(self.root.resolve()))
+    def edit_file(
+        self,
+        rel_or_abs: str | Path,
+        target_text: str,
+        replacement_text: str,
+        owner: str = "system",
+        *,
+        allow_outside: bool = False,
+    ) -> FileChange:
+        target = resolve_workspace_path(self.root, rel_or_abs, allow_outside=allow_outside)
+        rel = _display_rel_path(self.root, target)
         current_owner = self.active_owners.get(rel)
         if current_owner is not None and current_owner != owner:
             raise WorkspaceBoundaryError(f"Conflict: '{rel}' is owned by '{current_owner}', not '{owner}'.")

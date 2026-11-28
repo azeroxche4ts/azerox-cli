@@ -91,3 +91,9 @@ def test_skills_slash_command(tmp_path: Path) -> None:
         assert "my-skill" not in app.config.disabled_skills
 
     asyncio.run(_run())
+
+
+def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
+    mgr = SkillManager(AzeroxConfig(), workspace=tmp_path, config_dir=tmp_path / "cfg")
+    sources = [src for src, _ in mgr.skill_roots()]
+    assert sources == ["azerox", "workspace"]

@@ -20,6 +20,27 @@ CLOUD_PROVIDERS: tuple[tuple[str, str, str], ...] = (
     ("openai_compatible", "OpenAI-Compatible", "OPENAI_COMPAT_API_KEY"),
 )
 
+PAID_PROVIDER_IDS: frozenset[str] = frozenset(
+    {"openai", "anthropic", "deepseek", "mistral", "xai", "together", "perplexity", "fireworks"}
+)
+FREE_PROVIDER_IDS: frozenset[str] = frozenset({"gemini", "openrouter", "groq", "cerebras", "nvidia"})
+
+
+def classify_provider_tier(prov_id: str, config: AzeroxConfig | None = None) -> str:
+    """Classify a provider into PAID, FREE, CUSTOM, or LOCAL."""
+    pid = prov_id.strip().lower()
+    if pid == "ollama":
+        return "LOCAL"
+    if config is not None:
+        pcfg = config.providers.get(pid)
+        if pcfg and pcfg.base_url and any(h in pcfg.base_url.lower() for h in ("127.0.0.1", "localhost", "0.0.0.0")):
+            return "CUSTOM"
+    if pid in FREE_PROVIDER_IDS:
+        return "FREE"
+    if pid in PAID_PROVIDER_IDS:
+        return "PAID"
+    return "CUSTOM"
+
 
 def _provider_status_text(vault: SecretVault, provider: str, env_var: str) -> tuple[str, str]:
     """Return (status_label, color_hex) for a cloud provider."""
@@ -234,146 +255,45 @@ def launch_key_setup_gui(
         text, color = _provider_status_text(vault, prov_id, env_var)
         status_labels[prov_id].config(text=text, fg=color)
 
-    for prov_id, display_name, env_var in CLOUD_PROVIDERS:
-        card = tk.Frame(
-            keys_frame,
-            bg=card_bg,
-            padx=14,
-            pady=10,
-            highlightbackground="#2a3040",
-            highlightthickness=1,
-        )
-        card.pack(fill=tk.X, pady=(0, 8))
+    btn_opts: dict[str, Any] = {
+        "bg": btn_bg,
+        "fg": fg,
+        "activebackground": btn_hover,
+        "activeforeground": fg,
+        "relief": tk.FLAT,
+        "padx": 8,
+        "pady": 3,
+        "cursor": "hand2",
+        "font": ("Sans", 9),
+    }
 
-        top_row = tk.Frame(card, bg=card_bg)
-        top_row.pack(fill=tk.X)
-
+    tier_frames: dict[str, tk.Frame] = {}
+    for tier_name, tier_subtitle in (
+        ("PAID", "Paid Cloud APIs"),
+        ("FREE", "Free-Tier Cloud APIs"),
+        ("CUSTOM", "Custom / OpenAI-Compatible Endpoints"),
+        ("LOCAL", "Local Models (No API Key Required)"),
+    ):
+        sec_hdr = tk.Frame(keys_frame, bg=bg)
+        sec_hdr.pack(fill=tk.X, pady=(8, 4))
         tk.Label(
-            top_row,
-            text=f"{display_name} ({prov_id})",
+            sec_hdr,
+            text=f"{tier_name}  •  {tier_subtitle}",
             font=("Sans", 10, "bold"),
-            bg=card_bg,
-            fg=fg,
+            bg=bg,
+            fg=accent if tier_name == "PAID" else muted,
         ).pack(side=tk.LEFT)
-
-        status_lbl = tk.Label(top_row, text="", font=("Sans", 9), bg=card_bg, fg=muted)
-        status_lbl.pack(side=tk.RIGHT)
-        status_labels[prov_id] = status_lbl
-        _refresh_status(prov_id, env_var)
-
-        input_row = tk.Frame(card, bg=card_bg)
-        input_row.pack(fill=tk.X, pady=(6, 0))
-
-        key_var = tk.StringVar()
-        entry = tk.Entry(
-            input_row,
-            textvariable=key_var,
-            show="•",
-            bg=input_bg,
-            fg=fg,
-            insertbackground=fg,
-            relief=tk.FLAT,
-            font=("Monospace", 10),
-        )
-        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
-
-        show_state = {"visible": False}
-
-        def _make_toggle(e: tk.Entry = entry, s: dict[str, bool] = show_state) -> None:
-            s["visible"] = not s["visible"]
-            e.config(show="" if s["visible"] else "•")
-
-        def _make_save(pid: str = prov_id, evar: str = env_var, kv: tk.StringVar = key_var) -> None:
-            nonlocal changed
-            secret = kv.get().strip()
-            if not secret:
-                messagebox.showwarning("Empty Key", f"Please paste an API key for {pid} first.", parent=root)
-                return
-            vault.set_key(pid, secret)
-            if pid in config.providers:
-                config.providers[pid].enabled = True
-            kv.set("")
-            changed = True
-            _refresh_status(pid, evar)
-            if config.default_provider == "ollama":
-                _save_active_provider(pid)
-
-        def _make_use(pid: str = prov_id) -> None:
-            _save_active_provider(pid)
-
-        def _make_test(pid: str = prov_id, evar: str = env_var) -> None:
-            status_labels[pid].config(text="Testing connection...", fg="#facc15")
-
-            def _worker() -> None:
-                try:
-                    reg = build_registry(config, vault)
-                    prov = reg.get(pid)
-                    if prov is None:
-                        ok, msg, latency = False, "Provider disabled", None
-                    else:
-                        health = asyncio.run(prov.health_check())
-                        ok, msg, latency = health.healthy, health.message, health.latency_ms
-                        vault.record_test_result(pid, ok, msg)
-                except Exception as exc:
-                    ok, msg, latency = False, str(exc), None
-
-                def _ui_update() -> None:
-                    if not root.winfo_exists():
-                        return
-                    if ok:
-                        lat = f" ({latency} ms)" if latency is not None else ""
-                        status_labels[pid].config(text=f"Connection OK{lat}", fg="#22c55e")
-                    else:
-                        short_msg = (msg or "Connection failed")[:64]
-                        status_labels[pid].config(text=f"Failed: {short_msg}", fg="#ef4444")
-
-                root.after(0, _ui_update)
-
-            threading.Thread(target=_worker, daemon=True).start()
-
-        def _make_remove(pid: str = prov_id, evar: str = env_var) -> None:
-            nonlocal changed
-            if vault.remove_key(pid):
-                changed = True
-                _refresh_status(pid, evar)
-
-        btn_opts: dict[str, Any] = {
-            "bg": btn_bg,
-            "fg": fg,
-            "activebackground": btn_hover,
-            "activeforeground": fg,
-            "relief": tk.FLAT,
-            "padx": 8,
-            "pady": 3,
-            "cursor": "hand2",
-            "font": ("Sans", 9),
-        }
-
-        tk.Button(input_row, text="Show", command=_make_toggle, **btn_opts).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(
-            input_row,
-            text="Save Key",
-            command=_make_save,
-            bg="#16a34a",
-            fg="#ffffff",
-            activebackground="#15803d",
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
-            padx=9,
-            pady=3,
-            cursor="hand2",
-            font=("Sans", 9, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(input_row, text="Use", command=_make_use, **btn_opts).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(input_row, text="Test", command=_make_test, **btn_opts).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(input_row, text="Remove", command=_make_remove, **btn_opts).pack(side=tk.LEFT)
+        tf = tk.Frame(keys_frame, bg=bg)
+        tf.pack(fill=tk.X)
+        tier_frames[tier_name] = tf
 
     def _add_provider_card(prov_id: str, display_name: str, env_var: str) -> None:
         if prov_id in status_labels:
             _refresh_status(prov_id, env_var)
             return
+        tier = classify_provider_tier(prov_id, config)
         card = tk.Frame(
-            keys_frame,
+            tier_frames[tier],
             bg=card_bg,
             padx=14,
             pady=10,
@@ -428,6 +348,8 @@ def launch_key_setup_gui(
             key_var.set("")
             changed = True
             _refresh_status(prov_id, env_var)
+            if config.default_provider == "ollama":
+                _save_active_provider(prov_id)
 
         def _use_dyn() -> None:
             _save_active_provider(prov_id)
@@ -486,7 +408,10 @@ def launch_key_setup_gui(
         tk.Button(input_row, text="Test", command=_test_dyn, **btn_opts).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(input_row, text="Remove", command=_remove_dyn, **btn_opts).pack(side=tk.LEFT)
 
-    # Render any already-configured custom/preset sources
+    for prov_id, display_name, env_var in CLOUD_PROVIDERS:
+        _add_provider_card(prov_id, display_name, env_var)
+
+    # Render any already-configured custom/preset sources into their tier
     core_ids = {p[0] for p in CLOUD_PROVIDERS} | {"ollama"}
     for extra_id in sorted(config.providers.keys()):
         if extra_id not in core_ids:
@@ -496,6 +421,31 @@ def launch_key_setup_gui(
                 preset_meta.get("label", extra_id),
                 preset_meta.get("env_var", f"{extra_id.upper()}_API_KEY"),
             )
+
+    # Local provider card (Ollama)
+    ollama_cfg = config.providers.get("ollama")
+    ollama_card = tk.Frame(
+        tier_frames["LOCAL"],
+        bg=card_bg,
+        padx=14,
+        pady=10,
+        highlightbackground="#2a3040",
+        highlightthickness=1,
+    )
+    ollama_card.pack(fill=tk.X, pady=(0, 8))
+    ollama_top = tk.Frame(ollama_card, bg=card_bg)
+    ollama_top.pack(fill=tk.X)
+    tk.Label(
+        ollama_top,
+        text=f"Ollama Local (ollama)  •  {ollama_cfg.base_url if ollama_cfg else 'http://127.0.0.1:11434'}",
+        font=("Sans", 10, "bold"),
+        bg=card_bg,
+        fg=fg,
+    ).pack(side=tk.LEFT)
+    tk.Label(ollama_top, text="Local runtime (no key required)", font=("Sans", 9), bg=card_bg, fg="#22c55e").pack(side=tk.RIGHT)
+    ollama_btns = tk.Frame(ollama_card, bg=card_bg)
+    ollama_btns.pack(fill=tk.X, pady=(6, 0))
+    tk.Button(ollama_btns, text="Use", command=lambda: _save_active_provider("ollama"), **btn_opts).pack(side=tk.LEFT)
 
     # Add Other / Custom AI Source Card
     custom_card = tk.Frame(

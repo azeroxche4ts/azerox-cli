@@ -18,6 +18,7 @@ _CORE_DISCIPLINE = (
 
 class PlannerAgent(BaseAgent):
     role = AgentRole.PLANNER
+    allow_tools = False
     system_prompt = (
         "You are the AZEROX Planner Agent. Inspect the user's goal, conversation history, and workspace "
         "using tools when needed, then produce a concrete, dependency-aware execution plan with clear "

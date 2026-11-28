@@ -46,7 +46,7 @@ from azerox.tools.approvals import ApprovalManager
 from azerox.tools.shell import run_command_async
 from azerox.tools.toolbox import Toolbox
 from azerox.ui.key_gui import launch_key_setup_gui
-from azerox.ui.terminal import PROMPT_RED_STYLE, UI_THEMES, SlashCommandCompleter, TerminalUI
+from azerox.ui.terminal import PROMPT_RED_STYLE, UI_THEMES, PipelineMonitor, SlashCommandCompleter, TerminalUI
 from azerox.workspace.patches import PatchManager, resolve_workspace_path
 from azerox.workspace.scanner import WorkspaceScanner, find_project_root
 
@@ -253,23 +253,62 @@ class AzeroxApp:
         return stopped
 
     async def run_prompt(self, prompt: str) -> None:
-        start = time.monotonic()
-        last_checklist: list[tuple[str, str, str]] = []
-        last_activity_role: str | None = None
+        from rich.live import Live
 
-        def _on_activity(role: str, _message: str) -> None:
+        start = time.monotonic()
+        last_step_status: dict[int, str] = {}
+        last_activity_role: str | None = None
+        monitor = PipelineMonitor(
+            border_style=self.ui.palette["border"],
+            accent_style=self.ui.palette["accent"],
+            primary_style=self.ui.palette["primary"],
+        )
+        live_ref: dict[str, Live | None] = {"live": None}
+
+        def _refresh_live() -> None:
+            lv = live_ref["live"]
+            if lv is not None:
+                lv.update(monitor.render(), refresh=True)
+
+        def _on_activity(role: str, message: str) -> None:
             nonlocal last_activity_role
+            rkey = role.strip().upper()
             norm = role.strip().lower()
-            if not norm or norm == last_activity_role:
+            if not norm:
+                return
+            if self.ui.is_interactive:
+                msg = message.strip() or f"{norm} active"
+                if msg.startswith("Running on "):
+                    return
+                monitor.add_event(norm, msg)
+                if rkey in ("ANALYZER", "PLANNER", "VERIFIER"):
+                    done_words = ("understood", "classified", "created", "generated", "passed", "complete")
+                    st = "done" if any(w in msg.lower() for w in done_words) else "running"
+                    monitor.set_stage(rkey, msg, st)
+                _refresh_live()
+                return
+            if norm == last_activity_role:
                 return
             last_activity_role = norm
             self.ui.print_activity(norm)
 
         def _on_checklist(steps: list[tuple[str, str, str]]) -> None:
-            nonlocal last_checklist
-            if steps != last_checklist:
-                last_checklist = list(steps)
-                self.ui.print_step_checklist(steps)
+            if self.ui.is_interactive:
+                for st in monitor.stages:
+                    if st["role"] in ("ANALYZER", "PLANNER") and st["status"] == "running":
+                        st["status"] = "done"
+                monitor.sync_steps(steps)
+                _refresh_live()
+                return
+            changed: list[tuple[str, str, str]] = []
+            for idx, (role, title, status) in enumerate(steps):
+                if status == "pending":
+                    continue
+                if last_step_status.get(idx) != status:
+                    last_step_status[idx] = status
+                    changed.append((role, title, status))
+            if changed:
+                self.ui.print_step_checklist(changed)
 
         patches_before = len(self.patches.history)
         loop = asyncio.get_running_loop()
@@ -301,7 +340,13 @@ class AzeroxApp:
             pass
 
         try:
-            report = await active_task
+            if self.ui.is_interactive:
+                with Live(monitor.render(), console=self.ui.console, auto_refresh=False, transient=False) as live:
+                    live_ref["live"] = live
+                    report = await active_task
+                    live.update(monitor.render(), refresh=True)
+            else:
+                report = await active_task
         except (asyncio.CancelledError, KeyboardInterrupt):
             if not active_task.done():
                 active_task.cancel()
@@ -424,6 +469,12 @@ class AzeroxApp:
                 providers = sorted(self.registry.all_providers().items())
                 options = [
                     (
+                        "auto",
+                        "auto",
+                        f"AUTO • {'active' if self.config.default_provider == 'auto' else 'auto-select best provider & model per task'}",
+                    )
+                ] + [
+                    (
                         name,
                         name,
                         f"{prov.category.value} • {'active' if name == self.config.default_provider else 'available'}",
@@ -440,6 +491,12 @@ class AzeroxApp:
                 else:
                     rows = [
                         [
+                            "auto",
+                            "auto",
+                            "active" if self.config.default_provider == "auto" else "available",
+                        ]
+                    ] + [
+                        [
                             prov.category.value,
                             name,
                             "active" if name == self.config.default_provider else "available",
@@ -449,6 +506,14 @@ class AzeroxApp:
                     self.ui.print_table("Configured Providers", ["Category", "Provider", "Status"], rows)
                     return True
             target = args[0].lower()
+            if target == "auto":
+                self.config.default_provider = "auto"
+                self.config.default_model = "auto"
+                self._refresh_gateway()
+                save_config(self.config, config_dir=self.config_dir)
+                self._redraw_top_banner()
+                self.ui.print_info("Switched provider to auto (auto-selecting best provider & model per task).")
+                return True
             if self.registry.get(target) is None:
                 self.ui.print_error(f"Unknown or disabled provider: {target}")
                 return True
@@ -470,7 +535,7 @@ class AzeroxApp:
             await self._handle_models(["all"])
             return True
 
-        if cmd == "/keys":
+        if cmd in ("/keys", "/key"):
             await self._handle_keys(args)
             return True
 
@@ -524,11 +589,6 @@ class AzeroxApp:
                         "AUTONOMOUS",
                         "Executes bounded tasks automatically (confirms critical)",
                     ),
-                    (
-                        ExecutionMode.AUTO.value,
-                        "AUTO",
-                        "Auto-selects best provider & model for each task/role",
-                    ),
                 ]
                 selected = await self.ui.select_option(
                     "Select Execution Mode",
@@ -537,20 +597,17 @@ class AzeroxApp:
                 )
                 if selected is None:
                     self.ui.print_info(
-                        f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous|auto>"
+                        f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous>"
                     )
                     return True
                 args = [selected]
-            elif args[0].lower() not in ("plan", "assisted", "autonomous", "auto"):
-                self.ui.print_info(f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous|auto>")
+            elif args[0].lower() not in ("plan", "assisted", "autonomous"):
+                self.ui.print_info(f"Current mode: {self.config.execution_mode.value}. Usage: /mode <plan|assisted|autonomous>")
                 return True
             self.config.execution_mode = ExecutionMode(args[0].lower())
             self._refresh_gateway()
             save_config(self.config, config_dir=self.config_dir)
-            if self.config.execution_mode == ExecutionMode.AUTO:
-                self.ui.print_info("Execution mode set to AUTO (auto-selecting best provider & model per task).")
-            else:
-                self.ui.print_info(f"Execution mode set to {self.config.execution_mode.value.upper()}")
+            self.ui.print_info(f"Execution mode set to {self.config.execution_mode.value.upper()}")
             return True
 
         if cmd == "/theme":
@@ -865,6 +922,22 @@ class AzeroxApp:
         # Build categorized MODELS rows for the specified/active provider (or all if requested)
         cat_rows: dict[ProviderCategory, list[list[str]]] = {c: [] for c in ordered_categories}
         model_options: list[tuple[str, str, str]] = []
+        if target_provider is not None:
+            model_options.append(
+                (
+                    f"{target_provider}::auto",
+                    f"{target_provider}/auto",
+                    f"AUTO • Auto-select best model for {target_provider}",
+                )
+            )
+        else:
+            model_options.append(
+                (
+                    "auto::auto",
+                    "auto/auto",
+                    "AUTO • Auto-select best provider & model per task",
+                )
+            )
         providers_iter = (
             [(target_provider, self.registry.get(target_provider))]
             if target_provider is not None and self.registry.get(target_provider) is not None
@@ -982,21 +1055,59 @@ class AzeroxApp:
             return
 
         if sub == "list":
-            items = self.vault.list_keys()
-            if not items:
-                self.ui.print_info("No API keys configured in vault or environment. Use /keys add <provider>.")
-                return
-            rows = [
-                [
-                    str(i["provider"]),
-                    str(i["masked_key"]),
-                    str(i["source"]),
-                    str(i["last_test_ok"]) if i["last_test_ok"] is not None else "untested",
-                    str(i["last_status_msg"] or "-"),
-                ]
-                for i in items
-            ]
-            self.ui.print_table("Configured Credentials", ["Provider", "Key", "Source", "Test OK", "Status"], rows)
+            paid_set = {"openai", "anthropic", "deepseek", "mistral", "xai", "together", "perplexity", "fireworks"}
+            free_set = {"gemini", "openrouter", "groq", "cerebras", "nvidia"}
+            local_set = {"ollama"}
+
+            def _tier_for(prov_name: str) -> str:
+                p = prov_name.lower()
+                if p in local_set:
+                    return "LOCAL"
+                cfg = self.config.providers.get(p)
+                if cfg and cfg.base_url and any(h in cfg.base_url.lower() for h in ("127.0.0.1", "localhost", "0.0.0.0")):
+                    return "LOCAL" if p == "ollama" else "CUSTOM"
+                if p in free_set:
+                    return "FREE"
+                if p in paid_set:
+                    return "PAID"
+                return "CUSTOM"
+
+            items_by_prov = {str(i["provider"]).lower(): i for i in self.vault.list_keys()}
+            all_provs = sorted(set(PROVIDER_ENV_VARS.keys()) | set(self.config.providers.keys()) | set(items_by_prov.keys()))
+            buckets: dict[str, list[list[str]]] = {"PAID": [], "FREE": [], "CUSTOM": [], "LOCAL": []}
+            for pname in all_provs:
+                tier = _tier_for(pname)
+                info = items_by_prov.get(pname)
+                if tier == "LOCAL":
+                    pcfg = self.config.providers.get(pname)
+                    buckets[tier].append(
+                        [
+                            pname,
+                            "none required",
+                            "local",
+                            "enabled" if (pcfg is None or pcfg.enabled) else "disabled",
+                            (pcfg.base_url or "http://127.0.0.1:11434") if pcfg else "http://127.0.0.1:11434",
+                        ]
+                    )
+                elif info is not None:
+                    buckets[tier].append(
+                        [
+                            str(info["provider"]),
+                            str(info["masked_key"]),
+                            str(info["source"]),
+                            str(info["last_test_ok"]) if info["last_test_ok"] is not None else "untested",
+                            str(info["last_status_msg"] or "-"),
+                        ]
+                    )
+                else:
+                    buckets[tier].append([pname, "<unset>", "-", "untested", "not configured"])
+
+            for tier in ("PAID", "FREE", "CUSTOM", "LOCAL"):
+                self.ui.print_table(
+                    f"Keys • {tier}",
+                    ["Provider", "Key", "Source", "Test OK", "Status"],
+                    buckets[tier] or [["-", "-", "-", "-", "None"]],
+                )
             return
 
         if sub == "add":
@@ -1597,7 +1708,7 @@ class AzeroxApp:
         @kb.add("s-tab")
         @kb.add("escape", "m")
         def _cycle_mode(event) -> None:
-            order = [ExecutionMode.PLAN, ExecutionMode.ASSISTED, ExecutionMode.AUTONOMOUS, ExecutionMode.AUTO]
+            order = [ExecutionMode.PLAN, ExecutionMode.ASSISTED, ExecutionMode.AUTONOMOUS]
             next_mode = order[(order.index(self.config.execution_mode) + 1) % len(order)]
             self.config.execution_mode = next_mode
             self._refresh_gateway()

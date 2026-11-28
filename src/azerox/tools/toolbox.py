@@ -14,6 +14,7 @@ from urllib.parse import quote_plus, urlparse
 
 import httpx
 
+from azerox.config.models import ExecutionMode
 from azerox.config.secrets import redact_secrets
 from azerox.providers.base import ToolDefinition
 from azerox.security.audit import AuditLogger
@@ -190,13 +191,15 @@ class Toolbox:
         return res
 
     async def _dispatch(self, name: str, args: dict[str, Any], agent_name: str = "system") -> ToolResult:
+        allow_outside = self.approvals.mode == ExecutionMode.AUTONOMOUS
+
         if name == "list_files":
             limit = int(args.get("limit", 100))
             files = [str(p.relative_to(self.workspace)) for p in self.scanner.list_files(max_files=limit)]
             return ToolResult(ok=True, output="\n".join(files), data={"count": len(files)})
 
         if name == "read_file":
-            target = resolve_workspace_path(self.workspace, args["path"])
+            target = resolve_workspace_path(self.workspace, args["path"], allow_outside=allow_outside)
             if not target.is_file():
                 return ToolResult(ok=False, output="", error=f"File not found: {args['path']}")
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -222,7 +225,9 @@ class Toolbox:
             )
             if not ok:
                 return ToolResult(ok=False, output="", error=reason)
-            change = self.patches.write_file(rel_path, str(args["content"]), owner=agent_name)
+            change = self.patches.write_file(
+                rel_path, str(args["content"]), owner=agent_name, allow_outside=allow_outside
+            )
             return ToolResult(ok=True, output=f"Wrote {change.rel_path}", data={"diff": change.diff})
 
         if name == "edit_file":
@@ -232,7 +237,13 @@ class Toolbox:
             )
             if not ok:
                 return ToolResult(ok=False, output="", error=reason)
-            change = self.patches.edit_file(rel_path, str(args["target"]), str(args["replacement"]), owner=agent_name)
+            change = self.patches.edit_file(
+                rel_path,
+                str(args["target"]),
+                str(args["replacement"]),
+                owner=agent_name,
+                allow_outside=allow_outside,
+            )
             return ToolResult(ok=True, output=f"Edited {change.rel_path}", data={"diff": change.diff})
 
         if name == "run_command":

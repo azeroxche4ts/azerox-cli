@@ -44,7 +44,7 @@ class BaseAgent:
         self,
         router: ModelRouter,
         toolbox: Toolbox,
-        max_iterations: int = 16,
+        max_iterations: int = 8,
         timeout_seconds: int = 120,
         temperature: float = 0.2,
         max_tokens: int = 4096,
@@ -81,7 +81,8 @@ class BaseAgent:
         async def _loop() -> AgentResult:
             nonlocal tool_count, provider, model
             tried: set[tuple[str, str]] = set()
-            for _ in range(self.max_iterations):
+            max_iters = self.max_iterations if self.allow_tools else 1
+            for _ in range(max_iters):
                 while True:
                     tried.add((provider.name, model))
                     try:
@@ -93,27 +94,20 @@ class BaseAgent:
                             max_tokens=self.max_tokens,
                         )
                         break
-                    except ProviderError as exc:
-                        switched = False
-                        if provider.name == "gemini" and ("gemini-2.5-flash" != model) and (provider.name, "gemini-2.5-flash") not in tried:
-                            model = "gemini-2.5-flash"
-                            switched = True
-                        if not switched:
-                            candidates = list(self.router.configured_cloud_providers())
-                            if self.router.config.fallback_provider and self.router.config.fallback_provider not in candidates:
-                                candidates.append(self.router.config.fallback_provider)
-                            for alt_name in candidates:
-                                alt_prov = self.router.registry.get(alt_name)
-                                alt_model = self.router._default_model_for(alt_name)
-                                if alt_prov is not None and (alt_name, alt_model) not in tried:
-                                    provider = alt_prov
-                                    model = alt_model
-                                    switched = True
-                                    break
-                        if not switched:
+                    except Exception as exc:
+                        if isinstance(exc, asyncio.CancelledError):
                             raise
+                        nxt = self.router.next_fallback(
+                            self.role,
+                            tried,
+                            current_provider=provider.name,
+                            current_model=model,
+                        )
+                        if nxt is None:
+                            raise
+                        provider, model = nxt
                         if on_activity:
-                            on_activity(self.role.value.upper(), f"Provider error ({exc}), switching to {provider.name}/{model}")
+                            on_activity(self.role.value.upper(), f"Attempt failed; switching to {provider.name}/{model}")
                 total_usage.prompt_tokens += resp.usage.prompt_tokens
                 total_usage.completion_tokens += resp.usage.completion_tokens
                 total_usage.total_tokens += resp.usage.total_tokens
@@ -154,7 +148,7 @@ class BaseAgent:
                 for tc in calls:
                     tool_count += 1
                     if on_activity:
-                        on_activity(self.role.value.upper(), f"Tool {tc.name}({tc.arguments})")
+                        on_activity(self.role.value.upper(), f"Using {tc.name}")
                     res = await self.toolbox.execute(tc.name, tc.arguments, agent_name=self.role.value)
                     tool_text = (
                         res.output
@@ -162,7 +156,7 @@ class BaseAgent:
                         else f"ERROR: {res.error}\nAdjust your approach or inspect the target before retrying."
                     )
                     messages.append(
-                        ChatMessage(role="tool", content=tool_text[:8000], tool_call_id=tc.id, name=tc.name)
+                        ChatMessage(role="tool", content=tool_text[:3000], tool_call_id=tc.id, name=tc.name)
                     )
 
             messages.append(

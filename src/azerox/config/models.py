@@ -15,7 +15,6 @@ class ExecutionMode(StrEnum):
     PLAN = "plan"
     ASSISTED = "assisted"
     AUTONOMOUS = "autonomous"
-    AUTO = "auto"
 
 
 class AgentRole(StrEnum):
@@ -154,7 +153,7 @@ class AzeroxConfig(BaseModel):
     disabled_skills: list[str] = Field(default_factory=list)
     execution_mode: ExecutionMode = ExecutionMode.ASSISTED
     max_parallel_agents: int = Field(default=3, ge=1, le=16)
-    max_iterations: int = Field(default=16, ge=1, le=50)
+    max_iterations: int = Field(default=8, ge=1, le=50)
     command_timeout_seconds: int = Field(default=120, ge=5, le=3600)
     max_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
     token_budget: int = Field(default=250_000, ge=1000, le=50_000_000)

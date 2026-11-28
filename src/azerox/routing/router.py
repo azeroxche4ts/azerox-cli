@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from azerox.config.models import AgentRole, AzeroxConfig, ExecutionMode
+from azerox.config.models import AgentRole, AzeroxConfig
 from azerox.providers.base import BaseProvider, ProviderError
 from azerox.providers.registry import ProviderRegistry
 from azerox.routing.policies import RouteDecision, RoutingRequest
@@ -102,10 +102,10 @@ class ModelRouter:
                 reason=f"auto:{role_key}",
             )
 
-        primary_prov = self.config.default_provider.lower()
+        primary_prov = (self.config.fallback_provider or "ollama").lower()
         return RouteDecision(
             provider_name=primary_prov,
-            model=self.config.default_model,
+            model=self.config.fallback_model or self._default_model_for(primary_prov),
             reason=f"auto-fallback:{role_key}",
             is_fallback=True,
         )
@@ -118,7 +118,10 @@ class ModelRouter:
         # 1. Explicit agent override takes priority
         if agent_cfg and (agent_cfg.provider or agent_cfg.model):
             prov_name = (agent_cfg.provider or self.config.default_provider).lower()
-            model_name = agent_cfg.model or self._default_model_for(prov_name)
+            if prov_name == "auto":
+                return self.select_for_work(role_key)
+            raw_model = agent_cfg.model or self._default_model_for(prov_name)
+            model_name = self._default_model_for(prov_name) if raw_model == "auto" else raw_model
             if self.registry.get(prov_name) is not None:
                 return RouteDecision(
                     provider_name=prov_name,
@@ -126,13 +129,14 @@ class ModelRouter:
                     reason=f"agent-override:{role_key}",
                 )
 
-        # 1b. AUTO mode: automatically select the best provider & model for this role/work
-        if self.config.execution_mode == ExecutionMode.AUTO:
+        primary_prov = self.config.default_provider.lower()
+        primary_model = self.config.default_model
+
+        # 1b. "auto" provider automatically selects best provider & model per task/role
+        if primary_prov == "auto":
             return self.select_for_work(role_key)
 
         # 2. Multi-provider collaboration when 2+ cloud API keys are configured
-        primary_prov = self.config.default_provider.lower()
-        primary_model = self.config.default_model
         keyed_cloud = self.configured_cloud_providers()
         if (
             self.config.multi_provider_routing
@@ -140,20 +144,24 @@ class ModelRouter:
             and role_key not in (AgentRole.ORCHESTRATOR.value, AgentRole.PLANNER.value)
         ):
             collab_prov = self._select_collaborative_provider(role_key, keyed_cloud)
-            collab_model = primary_model if collab_prov == primary_prov else self._default_model_for(collab_prov)
+            if collab_prov == primary_prov and primary_model != "auto":
+                collab_model = primary_model
+            else:
+                collab_model = self._default_model_for(collab_prov)
             return RouteDecision(
                 provider_name=collab_prov,
                 model=collab_model,
                 reason=f"multi-provider:{role_key}",
             )
 
-        # 3. Primary configured provider/model
+        # 3. Primary configured provider/model ("auto" model picks best default for primary_prov)
         prov_obj = self.registry.get(primary_prov)
         if prov_obj is not None and self._provider_has_credentials(prov_obj):
+            resolved_model = self._default_model_for(primary_prov) if primary_model == "auto" else primary_model
             return RouteDecision(
                 provider_name=primary_prov,
-                model=primary_model,
-                reason="primary-config",
+                model=resolved_model,
+                reason=f"auto-model:{primary_prov}" if primary_model == "auto" else "primary-config",
             )
 
         # 4. Any keyed cloud provider if primary lacks credentials
@@ -183,6 +191,48 @@ class ModelRouter:
             model=primary_model,
             reason="default",
         )
+
+    def next_fallback(
+        self,
+        role: AgentRole | str,
+        tried: set[tuple[str, str]],
+        current_provider: str = "",
+        current_model: str = "",
+    ) -> tuple[BaseProvider, str] | None:
+        """Return the next untried credentialed (provider, model) pair for failover."""
+        role_key = role.value if hasattr(role, "value") else str(role)
+        cur = current_provider.lower()
+
+        if cur == "gemini" and current_model != "gemini-2.5-flash" and ("gemini", "gemini-2.5-flash") not in tried:
+            prov_obj = self.registry.get("gemini")
+            if prov_obj is not None:
+                return prov_obj, "gemini-2.5-flash"
+
+        preferred = list(_ROLE_PROVIDER_AFFINITY.get(role_key, ()))
+        candidates: list[str] = []
+        cloud = self.configured_cloud_providers()
+        for name in preferred:
+            if name in cloud and name not in candidates:
+                candidates.append(name)
+        for name in cloud:
+            if name not in candidates:
+                candidates.append(name)
+        if self.config.fallback_provider:
+            fb = self.config.fallback_provider.lower()
+            if fb not in candidates:
+                candidates.append(fb)
+        for name, prov in sorted(self.registry.all_providers().items()):
+            if name not in candidates and self._provider_has_credentials(prov):
+                candidates.append(name)
+
+        for alt_name in candidates:
+            alt_prov = self.registry.get(alt_name)
+            if alt_prov is None:
+                continue
+            alt_model = self._default_model_for(alt_name)
+            if (alt_name, alt_model) not in tried:
+                return alt_prov, alt_model
+        return None
 
     def get_provider_and_model(self, request: RoutingRequest | None = None) -> tuple[BaseProvider, str, RouteDecision]:
         decision = self.resolve(request)

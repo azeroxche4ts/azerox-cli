@@ -81,11 +81,22 @@ def test_interactive_selectors_for_mode_provider_models_keys(tmp_path: Path) -> 
         assert app.config.default_provider == "anthropic"
         assert app.config.default_model == "claude-3-5-sonnet-latest"
 
-        # /mode auto enables automatic provider & model selection per work/role
+        # /provider auto sets provider=auto and model=auto and resolves automatically
         ui.select_option = AsyncMock(return_value="auto")  # type: ignore[method-assign]
-        assert await app.handle_input("/mode") is True
-        assert app.config.execution_mode == ExecutionMode.AUTO
-        decision = app.router.select_for_work("engineer", "fix failing unit tests")
-        assert decision.reason.startswith("auto")
+        assert await app.handle_input("/provider") is True
+        assert app.config.default_provider == "auto"
+        assert app.config.default_model == "auto"
+        auto_decision = app.router.resolve()
+        assert auto_decision.provider_name != "auto"
+        assert auto_decision.model != "auto"
+
+        # /models includes <provider>::auto and resolves a real model for that provider
+        ui.select_option = AsyncMock(return_value="gemini::auto")  # type: ignore[method-assign]
+        assert await app.handle_input("/models gemini") is True
+        assert app.config.default_provider == "gemini"
+        assert app.config.default_model == "auto"
+
+        # /key alias and /keys list split into PAID, FREE, CUSTOM, LOCAL
+        assert await app.handle_input("/key list") is True
 
     asyncio.run(_run())
