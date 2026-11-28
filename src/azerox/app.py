@@ -1145,7 +1145,7 @@ class AzeroxApp:
                 if prov_choice == "custom":
                     prov = self.ui.console.input("[bold]Source name (e.g. my-llm): [/]").strip().lower().replace(" ", "_")
                     custom_url = self.ui.console.input("[bold]Base URL (e.g. https://api.example.com/v1): [/]").strip()
-                    custom_model = self.ui.console.input("[bold]Default model ID: [/]").strip() or "default-model"
+                    custom_model = self.ui.console.input("[bold]Default model ID (optional, Enter for all/auto): [/]").strip() or "auto"
                     if not prov or not custom_url.startswith("http"):
                         self.ui.print_error("Invalid source name or base URL.")
                         return
@@ -1175,14 +1175,15 @@ class AzeroxApp:
                 self.config.providers[prov] = ProviderConfig(
                     enabled=True,
                     base_url=custom_url,
-                    default_model=custom_model or "default-model",
+                    default_model=custom_model or "auto",
                 )
                 save_config(self.config, config_dir=self.config_dir)
             elif prov in self.config.providers:
                 self.config.providers[prov].enabled = True
 
-            self.vault.set_key(prov, secret.strip(), model=custom_model)
+            self.vault.set_key(prov, secret.strip())
             self._refresh_gateway()
+            self.ui.print_info(f"Saved key for {prov}. All {prov} models are accessible via /models {prov}.")
             self.ui.print_info(f"Encrypted and saved key for {prov} (vault permissions 0600).")
             return
 

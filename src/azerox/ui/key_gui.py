@@ -589,7 +589,7 @@ def launch_key_setup_gui(
             rev_btn = tk.Button(krow, text="Show", command=_toggle_key, **btn_opts)
             rev_btn.pack(side=tk.LEFT)
 
-        tk.Label(form, text="Installed model" if is_local else "Model", font=("Sans", 8), bg=surface, fg=muted).grid(
+        tk.Label(form, text="Installed model" if is_local else "Model (all available or auto)", font=("Sans", 8), bg=surface, fg=muted).grid(
             row=2, column=0, sticky="w"
         )
         tk.Label(form, text="Runtime URL" if is_local else "Base URL", font=("Sans", 8), bg=surface, fg=muted).grid(
@@ -605,10 +605,11 @@ def launch_key_setup_gui(
             )
             fmodel_widget.grid(row=3, column=0, sticky="ew", pady=(3, 0))
         else:
-            fmodel_widget = tk.Entry(
-                form, textvariable=fmodel_var, bg=bg, fg=fg, insertbackground=fg, relief=tk.FLAT, font=("Monospace", 10)
+            cloud_models = list(dict.fromkeys(["auto", p["model"], *p.get("models", [])]))
+            fmodel_widget = ttk.Combobox(
+                form, textvariable=fmodel_var, values=cloud_models, style="Azerox.TCombobox"
             )
-            fmodel_widget.grid(row=3, column=0, sticky="ew", ipady=6, pady=(3, 0))
+            fmodel_widget.grid(row=3, column=0, sticky="ew", pady=(3, 0))
 
         furl_entry = tk.Entry(
             form,
@@ -647,14 +648,14 @@ def launch_key_setup_gui(
                 config.providers[pid].base_url = new_u
                 config.providers[pid].default_model = new_m
             if sec:
-                vault.set_key(pid, sec, model=new_m)
+                vault.set_key(pid, sec)
                 key_var.set("")
             elif not p.get("custom"):
                 messagebox.showwarning("Empty Key", f"Please enter an API key for {p['name']} first.", parent=root)
                 return
             save_config(config, config_dir=config_dir)
             changed = True
-            p["status_msg"] = "Saved to encrypted vault."
+            p["status_msg"] = "Key saved — all models for this provider are accessible."
             _render_chrome()
             _render_list()
             _render_detail()
@@ -755,6 +756,9 @@ def launch_key_setup_gui(
             ).pack(side=tk.LEFT)
         else:
             tk.Button(
+                d_actions, text="Refresh models", command=lambda: _run_test(refresh_models=True), **btn_opts
+            ).pack(side=tk.LEFT, padx=(0, 8))
+            tk.Button(
                 d_actions,
                 text="Remove source" if p.get("added") else "Remove key",
                 command=_remove_provider_or_key,
@@ -799,7 +803,7 @@ def launch_key_setup_gui(
         )
 
         for row_idx, (l1, v1, l2, v2) in enumerate(
-            (("Display name", n_name, "Source ID", n_id), ("Model ID", n_model, "API key (optional)", n_key))
+            (("Display name", n_name, "Source ID", n_id), ("Model ID (optional, default: auto)", n_model, "API key (optional)", n_key))
         ):
             tk.Label(f, text=l1, font=("Sans", 8), bg=surface, fg=muted).grid(row=row_idx * 2, column=0, sticky="w")
             tk.Label(f, text=l2, font=("Sans", 8), bg=surface, fg=muted).grid(row=row_idx * 2, column=1, sticky="w", padx=(10, 0))
@@ -827,7 +831,7 @@ def launch_key_setup_gui(
             dname = n_name.get().strip()
             sid = n_id.get().strip().lower().replace(" ", "_")
             surl = n_url.get().strip()
-            smodel = n_model.get().strip() or "default-model"
+            smodel = n_model.get().strip() or "auto"
             skey = n_key.get().strip()
             if not dname or not sid or not surl.startswith(("http://", "https://")):
                 messagebox.showwarning("Invalid Source", "Fill in Display name, Source ID, and http(s) Base URL.", parent=win)
@@ -837,7 +841,7 @@ def launch_key_setup_gui(
                 return
             config.providers[sid] = ProviderConfig(enabled=True, base_url=surl, default_model=smodel)
             if skey:
-                vault.set_key(sid, skey, model=smodel)
+                vault.set_key(sid, skey)
             save_config(config, config_dir=config_dir)
             changed = True
             providers_list.insert(
