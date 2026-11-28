@@ -479,14 +479,22 @@ class MultiAgentOrchestrator:
 
         # Stages 9-11: Result Aggregation, Independent Verification & Correction Retry
         verification = MultiStagePipeline.verify_graph(graph)
-        if not verification.meets_requirements and verification.failed_node_ids:
+        retriable_ids = [
+            nid
+            for nid in verification.failed_node_ids
+            if not any(
+                marker in (graph.nodes[nid].error or "").lower()
+                for marker in ("timed out", "rate limited", "no enabled provider")
+            )
+        ]
+        if not verification.meets_requirements and retriable_ids:
             MultiStagePipeline.emit_stage(
                 on_activity,
                 "VERIFIER",
-                f"Detected {len(verification.failed_node_ids)} failed subtask(s); running targeted retry",
+                f"Detected {len(retriable_ids)} failed subtask(s); running targeted retry",
             )
             for node in graph.nodes.values():
-                if node.id in verification.failed_node_ids and node.status == TaskStatus.FAILED:
+                if node.id in retriable_ids and node.status == TaskStatus.FAILED:
                     node.status = TaskStatus.PENDING
                     node.error = ""
                 elif node.status == TaskStatus.CANCELLED:

@@ -348,6 +348,56 @@ def test_pipeline_monitor_renders_pipeline_and_agent_events() -> None:
     assert "Retrying with updated strategy" in out
 
 
+def test_per_call_timeout_fails_over_to_next_provider(tmp_path: Path) -> None:
+    import asyncio
+    import httpx
+    from rich.console import Console
+    from azerox.agents.base import BaseAgent
+    from azerox.config.models import AgentRole
+    from azerox.app import AzeroxApp
+    from azerox.ui.terminal import TerminalUI
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"content": "Fast fallback reply."}, "prompt_eval_count": 3, "eval_count": 3},
+            )
+        return httpx.Response(404)
+
+    app = AzeroxApp(
+        workspace=tmp_path,
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        provider_override="openai",
+        model_override="gpt-4o-mini",
+        ui=TerminalUI(console=Console(quiet=True)),
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def _run() -> None:
+        app.vault.set_key("openai", "sk-test-123456")
+        app._refresh_gateway()
+        await app.initialize()
+        openai_prov = app.registry.get("openai")
+        assert openai_prov is not None
+
+        async def _slow_generate(*args, **kwargs):
+            await asyncio.sleep(5)
+
+        openai_prov.generate = _slow_generate  # type: ignore[method-assign]
+        agent = BaseAgent(app.router, app.toolbox, timeout_seconds=1)
+        agent.role = AgentRole.RESEARCHER
+        res = await agent.run("check status")
+        assert res.success is True
+        assert res.provider == "ollama"
+        assert "Fast fallback reply." in res.output
+
+    asyncio.run(_run())
+
+
 def test_cli_help_and_version() -> None:
     runner = CliRunner()
     res = runner.invoke(cli_main, ["--help"])

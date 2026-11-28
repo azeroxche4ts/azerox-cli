@@ -22,7 +22,7 @@ CUSTOM_PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "groq": {
         "label": "Groq",
         "base_url": "https://api.groq.com/openai/v1",
-        "default_model": "openai/gpt-oss-20b",
+        "default_model": "llama-3.3-70b-versatile",
         "env_var": "GROQ_API_KEY",
     },
     "deepseek": {

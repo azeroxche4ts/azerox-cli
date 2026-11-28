@@ -78,6 +78,7 @@ class BaseAgent:
         total_usage = TokenUsage()
         tool_count = 0
 
+        per_call_timeout = min(45.0, max(0.2, self.timeout_seconds * 0.4))
         async def _loop() -> AgentResult:
             nonlocal tool_count, provider, model
             tried: set[tuple[str, str]] = set()
@@ -86,12 +87,15 @@ class BaseAgent:
                 while True:
                     tried.add((provider.name, model))
                     try:
-                        resp = await provider.generate(
-                            messages,
-                            model,
-                            tools=tools,
-                            temperature=self.temperature,
-                            max_tokens=self.max_tokens,
+                        resp = await asyncio.wait_for(
+                            provider.generate(
+                                messages,
+                                model,
+                                tools=tools,
+                                temperature=self.temperature,
+                                max_tokens=self.max_tokens,
+                            ),
+                            timeout=per_call_timeout,
                         )
                         break
                     except Exception as exc:
