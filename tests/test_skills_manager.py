@@ -97,3 +97,21 @@ def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
     mgr = SkillManager(AzeroxConfig(), workspace=tmp_path, config_dir=tmp_path / "cfg")
     sources = [src for src, _ in mgr.skill_roots()]
     assert sources == ["azerox", "workspace"]
+
+
+def test_skills_install_local_via_slash_command(tmp_path: Path) -> None:
+    src_skill = _create_skill(tmp_path / "src_repo" / "skills", "unslop", "unslop", "Remove AI slop from UI")
+
+    async def _run() -> None:
+        ui = TerminalUI(console=Console(quiet=True))
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+        )
+        await app.initialize()
+        assert await app.handle_input(f"/skills install {src_skill}") is True
+        assert app.skills.get_skill("unslop") is not None
+
+    asyncio.run(_run())

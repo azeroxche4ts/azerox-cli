@@ -1380,6 +1380,7 @@ class AzeroxApp:
                 "Installed Skills Manager",
                 [
                     ("list", "List Installed Skills", "View all discovered skills and their status"),
+                    ("install", "Install Skill", "Install a skill from a Git URL or local path"),
                     ("view", "Inspect Skill", "Read a skill's SKILL.md instructions"),
                     ("enable", "Enable Skill", "Enable a disabled skill"),
                     ("disable", "Disable Skill", "Disable a skill without deleting it"),
@@ -1424,9 +1425,13 @@ class AzeroxApp:
 
         if sub == "install":
             if len(args) < 2:
-                self.ui.print_error("Usage: /skills install <local-path | https://github.com/...>")
-                return
-            raw_target = " ".join(args[1:]).strip()
+                raw_target = self.ui.console.input("[bold]Enter Git URL or local path: [/]").strip()
+                if not raw_target:
+                    self.ui.print_error("Usage: /skills install <local-path | https://github.com/...>")
+                    return
+            else:
+                raw_target = " ".join(args[1:]).strip()
+            raw_target = raw_target.lstrip("-> ").strip()
             try:
                 if raw_target.startswith(("https://", "http://", "git@")):
                     installed_list = self.skills.install_from_git(raw_target)
