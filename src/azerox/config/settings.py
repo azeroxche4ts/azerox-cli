@@ -30,6 +30,11 @@ def migrate_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
     version = int(data.get("config_version", 1))
     if version < 1:
         data["config_version"] = 1
+    providers = data.get("providers")
+    if isinstance(providers, dict) and "auto" in providers:
+        cleaned = dict(providers)
+        cleaned.pop("auto", None)
+        data["providers"] = cleaned
     return data
 
 
