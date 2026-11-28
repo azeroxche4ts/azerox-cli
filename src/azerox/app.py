@@ -79,8 +79,8 @@ SLASH_COMMANDS: dict[str, str] = {
     "/security": "Run authorized defensive security scan on workspace",
     "/export": "Export session summary & tasks to Markdown (/export <file.md>)",
     "/cost": "Show token usage and estimated USD cost",
-    "/usage": "Show token usage, budget, and per-AI breakdown",
-    "/tokens": "Token manager (/tokens [summary|session|budget <n>|reset])",
+    "/usage": "AI Usage & Cost Dashboard (/usage [today|week|month|all|providers|models|agents|costs|limits|history|export|reset])",
+    "/tokens": "Token & Context Inspector (/tokens [current|prompt|response|context|history|model|agents|estimate|compare|breakdown|budget])",
     "/history": "Show recent AZEROX sessions",
     "/resume": "Resume a previous session (/resume <session_id>)",
     "/undo": "Revert the most recent recorded file edit",
@@ -795,8 +795,12 @@ class AzeroxApp:
                 self.ui.print_info("No static or secret findings detected.")
             return True
 
-        if cmd in ("/cost", "/usage"):
-            await self._handle_tokens(["summary"])
+        if cmd == "/cost":
+            await self._handle_usage(["costs"])
+            return True
+
+        if cmd == "/usage":
+            await self._handle_usage(args)
             return True
 
         if cmd == "/tokens":
@@ -1587,21 +1591,394 @@ class AzeroxApp:
 
         self.ui.print_error("Usage: /mcp [list|add <name> <cmd|url> [args...]|enable <name>|disable <name>|remove <name>]")
 
-    async def _handle_tokens(self, args: list[str]) -> None:
+    @staticmethod
+    def _since_iso_for(period: str) -> str | None:
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        if period == "today":
+            return now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        if period == "week":
+            return (now - timedelta(days=7)).isoformat()
+        if period == "month":
+            return (now - timedelta(days=30)).isoformat()
+        return None
+
+    async def _handle_usage(self, args: list[str]) -> None:
+        from datetime import datetime, timezone
+        from azerox.ui.key_gui import classify_provider_tier
+
         if not args:
-            choice = await self.ui.select_option(
-                "AZEROX Token Manager",
-                [
-                    ("summary", "Usage & Per-AI Breakdown", "Show overall + separate usage per AI provider/model"),
-                    ("session", "Current Session Only", "Show per-AI usage for this session"),
-                    ("reset", "Reset Session Usage", "Clear token usage for current session"),
-                ],
-            )
-            sub = choice or "summary"
+            sub = "all"
         else:
             sub = args[0].lower()
 
-        if sub in ("summary", "all", "list"):
+        if sub in ("today", "week", "month", "all"):
+            since_iso = self._since_iso_for(sub)
+            ov = await self.store.get_usage_summary(None, since_iso=since_iso)
+            self.ui.print_table(
+                f"AZEROX Usage Overview ({sub})",
+                ["Total Tokens", "Input", "Output", "Requests", "Local %", "Est. Cost", "Avg Latency"],
+                [
+                    [
+                        f"{ov['total_tokens']:,}",
+                        f"{ov['prompt_tokens']:,}",
+                        f"{ov['completion_tokens']:,}",
+                        str(ov["calls"]),
+                        f"{ov['local_pct']}%",
+                        f"${ov['cost_usd']:.4f}",
+                        f"{ov['avg_latency_ms']:.0f}ms",
+                    ]
+                ],
+            )
+            by_ai = await self.store.get_usage_by_provider(None, since_iso=since_iso)
+            rows = [
+                [
+                    classify_provider_tier(r["provider"], self.config),
+                    f"{r['provider']}/{r['model']}",
+                    str(r["calls"]),
+                    f"{r['total_tokens']:,}",
+                    "$0 (local)" if r["provider"].lower() == "ollama" else f"${r['cost_usd']:.4f}",
+                ]
+                for r in by_ai
+            ]
+            self.ui.print_table(
+                "Provider & Model Usage",
+                ["Tier", "Provider / Model", "Requests", "Tokens", "Est. Cost"],
+                rows or [["-", "-", "0", "0", "$0.0000"]],
+            )
+            return
+
+        if sub in ("providers", "models"):
+            by_ai = await self.store.get_usage_by_provider(None)
+            rows = [
+                [
+                    classify_provider_tier(r["provider"], self.config),
+                    r["provider"],
+                    r["model"],
+                    str(r["calls"]),
+                    f"{r['prompt_tokens']:,}",
+                    f"{r['completion_tokens']:,}",
+                    f"{r['total_tokens']:,}",
+                    "$0 (local)" if r["provider"].lower() == "ollama" else f"${r['cost_usd']:.4f}",
+                    f"{r['avg_latency_ms']:.0f}ms",
+                ]
+                for r in by_ai
+            ]
+            self.ui.print_table(
+                f"Usage by {sub.title()}",
+                ["Tier", "Provider", "Model", "Calls", "Input", "Output", "Total", "Est. Cost", "Avg Latency"],
+                rows or [["-", "-", "-", "0", "0", "0", "0", "$0.0000", "0ms"]],
+            )
+            return
+
+        if sub == "agents":
+            by_ag = await self.store.get_usage_by_agent(None)
+            rows = [
+                [
+                    r["agent_role"],
+                    str(r["calls"]),
+                    f"{r['prompt_tokens']:,}",
+                    f"{r['completion_tokens']:,}",
+                    f"{r['total_tokens']:,}",
+                    f"${r['cost_usd']:.4f}",
+                ]
+                for r in by_ag
+            ]
+            self.ui.print_table(
+                "Usage by Agent",
+                ["Agent", "Calls", "Input", "Output", "Total", "Est. Cost"],
+                rows or [["-", "0", "0", "0", "0", "$0.0000"]],
+            )
+            return
+
+        if sub == "categories":
+            by_cat = await self.store.get_usage_by_category(None)
+            rows = [
+                [r["category"], str(r["calls"]), f"{r['total_tokens']:,}", f"${r['cost_usd']:.4f}"]
+                for r in by_cat
+            ]
+            self.ui.print_table(
+                "Usage by Task Category",
+                ["Category", "Calls", "Total Tokens", "Est. Cost"],
+                rows or [["-", "0", "0", "$0.0000"]],
+            )
+            return
+
+        if sub == "costs":
+            ov = await self.store.get_usage_summary(None)
+            by_ai = await self.store.get_usage_by_provider(None)
+            rows = [
+                [
+                    r["provider"],
+                    r["model"],
+                    classify_provider_tier(r["provider"], self.config),
+                    "$0.0000 (local hardware)" if r["provider"].lower() == "ollama" else f"${r['cost_usd']:.4f}",
+                ]
+                for r in by_ai
+            ]
+            self.ui.print_table(
+                "Estimated API Costs (USD)",
+                ["Provider", "Model", "Tier", "Estimated Cost"],
+                rows or [["-", "-", "-", "$0.0000"]],
+            )
+            self.ui.print_info(
+                f"Total estimated API cost: ${ov['cost_usd']:.4f} / ${self.config.cost_budget_usd:.2f} budget. "
+                "Local models show $0 API fees (hardware/electricity not billed)."
+            )
+            return
+
+        if sub == "limits":
+            sess = await self.store.get_usage_summary(self.session_id)
+            total = await self.store.get_usage_summary(None)
+            self.ui.print_table(
+                "Configured Budgets & Limits",
+                ["Limit", "Used", "Configured Cap", "Remaining"],
+                [
+                    [
+                        "Session Tokens",
+                        f"{sess['total_tokens']:,}",
+                        f"{self.config.token_budget:,}",
+                        f"{max(0, self.config.token_budget - sess['total_tokens']):,}",
+                    ],
+                    [
+                        "Total Cost (USD)",
+                        f"${total['cost_usd']:.4f}",
+                        f"${self.config.cost_budget_usd:.2f}",
+                        f"${max(0.0, self.config.cost_budget_usd - total['cost_usd']):.4f}",
+                    ],
+                ],
+            )
+            return
+
+        if sub == "history":
+            hist = await self.store.list_usage_history(limit=25)
+            rows = [
+                [
+                    str(h["created_at"])[:19],
+                    f"{h['provider']}/{h['model']}",
+                    str(h["agent_role"]),
+                    str(h["prompt_tokens"] + h["completion_tokens"]) + ("*" if h.get("is_estimated") else ""),
+                    f"${float(h['cost_usd']):.4f}",
+                    str(h.get("status", "ok")),
+                ]
+                for h in hist
+            ]
+            self.ui.print_table(
+                "Recent Usage History (* = estimated)",
+                ["Timestamp", "Provider / Model", "Agent", "Tokens", "Cost", "Status"],
+                rows or [["-", "-", "-", "0", "$0.0000", "-"]],
+            )
+            return
+
+        if sub == "export":
+            import csv
+            import io
+            import json
+
+            fmt = args[1].lower() if len(args) >= 2 else "json"
+            records = await self.store.list_usage_history(limit=1000)
+            ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            if fmt == "csv":
+                buf = io.StringIO()
+                writer = csv.DictWriter(
+                    buf,
+                    fieldnames=[
+                        "id",
+                        "created_at",
+                        "session_id",
+                        "task_id",
+                        "agent_role",
+                        "provider",
+                        "model",
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "cost_usd",
+                        "status",
+                        "category",
+                        "is_estimated",
+                    ],
+                )
+                writer.writeheader()
+                for r in records:
+                    writer.writerow({k: r.get(k) for k in writer.fieldnames})
+                out_name = f"azerox_usage_{ts}.csv"
+                content = buf.getvalue()
+            else:
+                out_name = f"azerox_usage_{ts}.json"
+                content = json.dumps(records, indent=2)
+            res = await self.toolbox.execute("write_file", {"path": out_name, "content": content}, agent_name="cli")
+            if res.ok:
+                self.ui.print_info(f"Exported {len(records)} usage record(s) to {out_name}")
+            else:
+                self.ui.print_error(res.error)
+            return
+
+        if sub == "reset":
+            scope = args[1].lower() if len(args) >= 2 else "session"
+            deleted = await self.store.reset_usage(None if scope == "all" else self.session_id)
+            self.ui.print_info(f"Cleared {deleted} usage record(s) ({scope}).")
+            return
+
+        self.ui.print_error(
+            "Usage: /usage [today|week|month|all|providers|models|agents|categories|costs|limits|history|export [json|csv]|reset [session|all]]"
+        )
+
+    async def _handle_tokens(self, args: list[str]) -> None:
+        if not args:
+            choice = await self.ui.select_option(
+                "AZEROX Token & Context Inspector",
+                [
+                    ("current", "Current Request & Context", "Input/output tokens and context utilization"),
+                    ("prompt", "Prompt Breakdown", "System, history, and workspace context token estimates"),
+                    ("context", "Context Window", "Context limit, used capacity, and remaining space"),
+                    ("history", "Request History", "Per-request token counts in this session"),
+                    ("agents", "Agent Breakdown", "Token usage per agent in this session"),
+                    ("summary", "Session & Global Totals", "Summary across current and all sessions"),
+                    ("reset", "Reset Session Usage", "Clear token usage for current session"),
+                ],
+            )
+            sub = choice or "current"
+        else:
+            sub = args[0].lower()
+
+        ctx_window = 32768
+        active_prov = self.config.default_provider
+        active_model = self.config.default_model
+        if active_prov == "auto":
+            dec = self.router.resolve()
+            active_prov, active_model = dec.provider_name, dec.model
+
+        if sub in ("current", "breakdown"):
+            hist = await self.store.list_usage_history(limit=5, session_id=self.session_id)
+            sess = await self.store.get_usage_summary(self.session_id)
+            latest = hist[0] if hist else None
+            in_tok = int(latest["prompt_tokens"]) if latest else 0
+            out_tok = int(latest["completion_tokens"]) if latest else 0
+            tot_tok = in_tok + out_tok
+            util_pct = round((sess["total_tokens"] / ctx_window) * 100.0, 1) if ctx_window else 0.0
+            self.ui.print_table(
+                f"Token Inspector • {active_prov}/{active_model}",
+                ["Metric", "Latest Request", "Session Total"],
+                [
+                    ["Input / Prompt", f"{in_tok:,}", f"{sess['prompt_tokens']:,}"],
+                    ["Output / Completion", f"{out_tok:,}", f"{sess['completion_tokens']:,}"],
+                    ["Cached Input", str(latest.get("cached_tokens", 0) if latest else 0), f"{sess['cached_tokens']:,}"],
+                    ["Reasoning", str(latest.get("reasoning_tokens", 0) if latest else 0), f"{sess['reasoning_tokens']:,}"],
+                    ["Total Processed", f"{tot_tok:,}", f"{sess['total_tokens']:,}"],
+                    ["Context Utilization", "-", f"{util_pct}% of {ctx_window:,}"],
+                ],
+            )
+            if sub == "breakdown":
+                by_ag = await self.store.get_usage_by_agent(self.session_id)
+                rows = [
+                    [r["agent_role"], str(r["calls"]), f"{r['prompt_tokens']:,}", f"{r['completion_tokens']:,}", f"{r['total_tokens']:,}"]
+                    for r in by_ag
+                ]
+                self.ui.print_table(
+                    "Session Token Breakdown by Agent",
+                    ["Agent", "Calls", "Input", "Output", "Total"],
+                    rows or [["-", "0", "0", "0", "0"]],
+                )
+            return
+
+        if sub == "prompt":
+            ws_brief = self.orchestrator._workspace_brief()
+            hist_chars = sum(len(m.content) for m in self.orchestrator.history)
+            ws_tok = max(1, len(ws_brief) // 4)
+            hist_tok = hist_chars // 4
+            sys_tok = 220
+            self.ui.print_table(
+                "Prompt Token Breakdown (Estimated)",
+                ["Component", "Est. Tokens"],
+                [
+                    ["System & Role Discipline", str(sys_tok)],
+                    ["Workspace Context", str(ws_tok)],
+                    ["Conversation History", f"{hist_tok} ({len(self.orchestrator.history)} msgs)"],
+                    ["Total Base Prompt", str(sys_tok + ws_tok + hist_tok)],
+                ],
+            )
+            return
+
+        if sub == "response":
+            hist = await self.store.list_usage_history(limit=1, session_id=self.session_id)
+            if not hist:
+                self.ui.print_info("No responses recorded in this session yet.")
+                return
+            latest = hist[0]
+            self.ui.print_info(
+                f"Latest response ({latest['provider']}/{latest['model']}): "
+                f"{latest['completion_tokens']} output tokens, {latest['prompt_tokens']} input tokens."
+            )
+            return
+
+        if sub == "context":
+            sess = await self.store.get_usage_summary(self.session_id)
+            used = sess["total_tokens"]
+            rem = max(0, ctx_window - used)
+            pct = round((used / ctx_window) * 100.0, 1) if ctx_window else 0.0
+            self.ui.print_table(
+                f"Context Window • {active_prov}/{active_model}",
+                ["Context Window", "Tokens Used", "Utilization", "Remaining"],
+                [[f"{ctx_window:,}", f"{used:,}", f"{pct}%", f"{rem:,}"]],
+            )
+            return
+
+        if sub == "history":
+            hist = await self.store.list_usage_history(limit=20, session_id=self.session_id)
+            rows = [
+                [
+                    str(h["created_at"])[:19],
+                    f"{h['provider']}/{h['model']}",
+                    str(h["agent_role"]),
+                    str(h["prompt_tokens"]),
+                    str(h["completion_tokens"]),
+                    str(h["prompt_tokens"] + h["completion_tokens"]),
+                ]
+                for h in hist
+            ]
+            self.ui.print_table(
+                f"Session Token History ({self.session_id})",
+                ["Time", "Provider / Model", "Agent", "Input", "Output", "Total"],
+                rows or [["-", "-", "-", "0", "0", "0"]],
+            )
+            return
+
+        if sub == "agents":
+            by_ag = await self.store.get_usage_by_agent(self.session_id)
+            rows = [
+                [r["agent_role"], str(r["calls"]), f"{r['prompt_tokens']:,}", f"{r['completion_tokens']:,}", f"{r['total_tokens']:,}"]
+                for r in by_ag
+            ]
+            self.ui.print_table(
+                f"Session Agent Tokens ({self.session_id})",
+                ["Agent", "Calls", "Input", "Output", "Total"],
+                rows or [["-", "0", "0", "0", "0"]],
+            )
+            return
+
+        if sub == "estimate":
+            sample = " ".join(args[1:]).strip()
+            if not sample:
+                self.ui.print_error('Usage: /tokens estimate "<text>"')
+                return
+            est = max(1, round(len(sample) / 4))
+            self.ui.print_info(f"Estimated tokens: ~{est} ({len(sample)} chars, {len(sample.split())} words)")
+            return
+
+        if sub == "compare":
+            sample = " ".join(args[1:]).strip() or "Sample prompt"
+            est = max(1, round(len(sample) / 4))
+            rows = []
+            for p_name, p_cfg in sorted(self.config.providers.items()):
+                if not p_cfg.enabled:
+                    continue
+                m_name = p_cfg.default_model or "-"
+                rows.append([p_name, m_name, f"~{est}", f"{round((est / 32768) * 100, 2)}% of 32K"])
+            self.ui.print_table("Model Token Comparison", ["Provider", "Default Model", "Est. Tokens", "Context Share"], rows)
+            return
+
+        if sub in ("summary", "all", "list", "model"):
             sess = await self.store.get_usage_summary(self.session_id)
             total = await self.store.get_usage_summary(None)
             self.ui.print_table(

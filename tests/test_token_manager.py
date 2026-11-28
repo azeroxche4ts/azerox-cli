@@ -51,6 +51,18 @@ def test_tokens_slash_commands(tmp_path: Path) -> None:
         assert await app.handle_input("/tokens budget 500000 12.5") is True
         assert app.config.token_budget == 500_000
         assert app.config.cost_budget_usd == 12.5
+        assert await app.handle_input("/tokens current") is True
+        assert await app.handle_input("/tokens prompt") is True
+        assert await app.handle_input("/tokens context") is True
+        assert await app.handle_input("/tokens estimate hello world") is True
+        assert await app.handle_input("/tokens compare hello world") is True
+        assert await app.handle_input("/tokens breakdown") is True
         assert await app.handle_input("/usage") is True
+        assert await app.handle_input("/usage today") is True
+        assert await app.handle_input("/usage providers") is True
+        assert await app.handle_input("/usage agents") is True
+        assert await app.handle_input("/usage costs") is True
+        assert await app.handle_input("/usage limits") is True
+        assert await app.handle_input("/usage history") is True
 
     asyncio.run(_run())

@@ -213,15 +213,27 @@ class MultiAgentOrchestrator:
             usage = resp.usage
             self._append_history(goal, resp.content)
             if self.store is not None:
+                pt = usage.prompt_tokens
+                ct = usage.completion_tokens
+                estimated = False
+                if pt == 0 and goal:
+                    pt = max(1, len(goal) // 4)
+                    estimated = True
+                if ct == 0 and resp.content:
+                    ct = max(1, len(resp.content) // 4)
+                    estimated = True
                 await self.store.record_usage(
                     session_id,
                     task_id,
                     "assistant",
                     provider.name,
                     model,
-                    usage.prompt_tokens,
-                    usage.completion_tokens,
-                    usage.cost_usd,
+                    pt,
+                    ct,
+                    0.0 if provider.name == "ollama" else usage.cost_usd,
+                    status="ok",
+                    category="general",
+                    is_estimated=estimated,
                 )
                 await self.store.update_task(task_id, "done", resp.content)
             return OrchestrationReport(
@@ -456,15 +468,27 @@ class MultiAgentOrchestrator:
                     provider=res.provider,
                     model=res.model,
                 )
+                pt = res.usage.prompt_tokens
+                ct = res.usage.completion_tokens
+                estimated = False
+                if pt == 0 and node.description:
+                    pt = max(1, len(node.description) // 4)
+                    estimated = True
+                if ct == 0 and res.output:
+                    ct = max(1, len(res.output) // 4)
+                    estimated = True
                 await self.store.record_usage(
                     session_id,
                     task_id,
                     role.value,
                     res.provider,
                     res.model,
-                    res.usage.prompt_tokens,
-                    res.usage.completion_tokens,
-                    res.usage.cost_usd,
+                    pt,
+                    ct,
+                    0.0 if res.provider == "ollama" else res.usage.cost_usd,
+                    status="ok" if res.success else "failed",
+                    category=classification.category,
+                    is_estimated=estimated,
                 )
 
             if not res.success:

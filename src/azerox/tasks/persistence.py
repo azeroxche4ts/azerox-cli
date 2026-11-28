@@ -104,6 +104,19 @@ class StateStore:
             for idx in range(current, len(_MIGRATIONS)):
                 await db.executescript(_MIGRATIONS[idx])
                 await db.execute("INSERT OR REPLACE INTO schema_version(version) VALUES (?);", (idx + 1,))
+            cur_cols = await db.execute("PRAGMA table_info(usage_ledger);")
+            existing_cols = {str(r[1]) for r in await cur_cols.fetchall()}
+            extra_cols = {
+                "cached_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "reasoning_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "latency_ms": "REAL NOT NULL DEFAULT 0.0",
+                "status": "TEXT NOT NULL DEFAULT 'ok'",
+                "category": "TEXT NOT NULL DEFAULT 'general'",
+                "is_estimated": "INTEGER NOT NULL DEFAULT 0",
+            }
+            for col_name, col_def in extra_cols.items():
+                if col_name not in existing_cols:
+                    await db.execute(f"ALTER TABLE usage_ledger ADD COLUMN {col_name} {col_def};")
             await db.commit()
 
     async def create_session(self, workspace: str, mode: str, provider: str, model: str) -> str:
@@ -234,65 +247,110 @@ class StateStore:
         prompt_tokens: int,
         completion_tokens: int,
         cost_usd: float,
+        *,
+        cached_tokens: int = 0,
+        reasoning_tokens: int = 0,
+        latency_ms: float = 0.0,
+        status: str = "ok",
+        category: str = "general",
+        is_estimated: bool = False,
     ) -> None:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 """
                 INSERT INTO usage_ledger(
                     session_id, task_id, agent_role, provider, model,
-                    prompt_tokens, completion_tokens, cost_usd, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    prompt_tokens, completion_tokens, cost_usd, created_at,
+                    cached_tokens, reasoning_tokens, latency_ms, status, category, is_estimated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                (session_id, task_id, agent_role, provider, model, prompt_tokens, completion_tokens, cost_usd, _now()),
+                (
+                    session_id,
+                    task_id,
+                    agent_role,
+                    provider,
+                    model,
+                    prompt_tokens,
+                    completion_tokens,
+                    cost_usd,
+                    _now(),
+                    cached_tokens,
+                    reasoning_tokens,
+                    round(float(latency_ms), 1),
+                    status,
+                    category,
+                    1 if is_estimated else 0,
+                ),
             )
             await db.commit()
 
-    async def get_usage_summary(self, session_id: str | None = None) -> dict[str, Any]:
-        async with aiosqlite.connect(self.db_path) as db:
-            if session_id:
-                cur = await db.execute(
-                    "SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_usd), 0.0) "
-                    "FROM usage_ledger WHERE session_id = ?;",
-                    (session_id,),
-                )
-            else:
-                cur = await db.execute(
-                    "SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_usd), 0.0) "
-                    "FROM usage_ledger;"
-                )
-            row = await cur.fetchone()
-            pt, ct, cost = int(row[0]), int(row[1]), float(row[2])
-            return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct, "cost_usd": round(cost, 6)}
+    @staticmethod
+    def _usage_where(session_id: str | None = None, since_iso: str | None = None) -> tuple[str, tuple[Any, ...]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if since_iso:
+            clauses.append("created_at >= ?")
+            params.append(since_iso)
+        return (" WHERE " + " AND ".join(clauses)) if clauses else "", tuple(params)
 
-    async def get_usage_by_provider(self, session_id: str | None = None) -> list[dict[str, Any]]:
-        """Return token and cost totals grouped by (provider, model)."""
+    async def get_usage_summary(self, session_id: str | None = None, since_iso: str | None = None) -> dict[str, Any]:
+        where, params = self._usage_where(session_id=session_id, since_iso=since_iso)
         async with aiosqlite.connect(self.db_path) as db:
-            if session_id:
-                cur = await db.execute(
-                    """
-                    SELECT provider, model, COUNT(*),
-                           COALESCE(SUM(prompt_tokens), 0),
-                           COALESCE(SUM(completion_tokens), 0),
-                           COALESCE(SUM(cost_usd), 0.0)
-                    FROM usage_ledger
-                    WHERE session_id = ?
-                    GROUP BY provider, model
-                    ORDER BY (COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)) DESC;
-                    """,
-                    (session_id,),
-                )
-            else:
-                cur = await db.execute(
-                    """
-                    SELECT provider, model, COUNT(*),
-                           COALESCE(SUM(prompt_tokens), 0),
-                           COALESCE(SUM(completion_tokens), 0),
-                           COALESCE(SUM(cost_usd), 0.0)
-                    FROM usage_ledger
-                    GROUP BY provider, model
-                    ORDER BY (COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)) DESC;
-                    """
-                )
+            cur = await db.execute(
+                f"""
+                SELECT COUNT(*),
+                       COALESCE(SUM(prompt_tokens), 0),
+                       COALESCE(SUM(completion_tokens), 0),
+                       COALESCE(SUM(cost_usd), 0.0),
+                       COALESCE(SUM(cached_tokens), 0),
+                       COALESCE(SUM(reasoning_tokens), 0),
+                       COALESCE(SUM(CASE WHEN LOWER(provider) = 'ollama' THEN 1 ELSE 0 END), 0),
+                       COALESCE(AVG(latency_ms), 0.0)
+                FROM usage_ledger{where};
+                """,
+                params,
+            )
+            row = await cur.fetchone()
+            calls = int(row[0])
+            pt, ct, cost = int(row[1]), int(row[2]), float(row[3])
+            cached, reasoning = int(row[4]), int(row[5])
+            local_calls = int(row[6])
+            avg_lat = float(row[7])
+            return {
+                "calls": calls,
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "total_tokens": pt + ct,
+                "cached_tokens": cached,
+                "reasoning_tokens": reasoning,
+                "cost_usd": round(cost, 6),
+                "local_calls": local_calls,
+                "local_pct": round((local_calls / calls) * 100.0, 1) if calls else 0.0,
+                "avg_latency_ms": round(avg_lat, 1),
+            }
+
+    async def get_usage_by_provider(
+        self, session_id: str | None = None, since_iso: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return token and cost totals grouped by (provider, model)."""
+        where, params = self._usage_where(session_id=session_id, since_iso=since_iso)
+        async with aiosqlite.connect(self.db_path) as db:
+            cur = await db.execute(
+                f"""
+                SELECT provider, model, COUNT(*),
+                       COALESCE(SUM(prompt_tokens), 0),
+                       COALESCE(SUM(completion_tokens), 0),
+                       COALESCE(SUM(cost_usd), 0.0),
+                       COALESCE(AVG(latency_ms), 0.0)
+                FROM usage_ledger{where}
+                GROUP BY provider, model
+                ORDER BY (COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)) DESC;
+                """,
+                params,
+            )
             rows = await cur.fetchall()
             return [
                 {
@@ -303,9 +361,83 @@ class StateStore:
                     "completion_tokens": int(r[4]),
                     "total_tokens": int(r[3]) + int(r[4]),
                     "cost_usd": round(float(r[5]), 6),
+                    "avg_latency_ms": round(float(r[6]), 1),
                 }
                 for r in rows
             ]
+
+    async def get_usage_by_agent(
+        self, session_id: str | None = None, since_iso: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return token and cost totals grouped by agent_role."""
+        where, params = self._usage_where(session_id=session_id, since_iso=since_iso)
+        async with aiosqlite.connect(self.db_path) as db:
+            cur = await db.execute(
+                f"""
+                SELECT agent_role, COUNT(*),
+                       COALESCE(SUM(prompt_tokens), 0),
+                       COALESCE(SUM(completion_tokens), 0),
+                       COALESCE(SUM(cost_usd), 0.0)
+                FROM usage_ledger{where}
+                GROUP BY agent_role
+                ORDER BY (COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)) DESC;
+                """,
+                params,
+            )
+            return [
+                {
+                    "agent_role": str(r[0]),
+                    "calls": int(r[1]),
+                    "prompt_tokens": int(r[2]),
+                    "completion_tokens": int(r[3]),
+                    "total_tokens": int(r[2]) + int(r[3]),
+                    "cost_usd": round(float(r[4]), 6),
+                }
+                for r in await cur.fetchall()
+            ]
+
+    async def get_usage_by_category(
+        self, session_id: str | None = None, since_iso: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return token and cost totals grouped by task category."""
+        where, params = self._usage_where(session_id=session_id, since_iso=since_iso)
+        async with aiosqlite.connect(self.db_path) as db:
+            cur = await db.execute(
+                f"""
+                SELECT category, COUNT(*),
+                       COALESCE(SUM(prompt_tokens), 0),
+                       COALESCE(SUM(completion_tokens), 0),
+                       COALESCE(SUM(cost_usd), 0.0)
+                FROM usage_ledger{where}
+                GROUP BY category
+                ORDER BY (COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0)) DESC;
+                """,
+                params,
+            )
+            return [
+                {
+                    "category": str(r[0]),
+                    "calls": int(r[1]),
+                    "prompt_tokens": int(r[2]),
+                    "completion_tokens": int(r[3]),
+                    "total_tokens": int(r[2]) + int(r[3]),
+                    "cost_usd": round(float(r[4]), 6),
+                }
+                for r in await cur.fetchall()
+            ]
+
+    async def list_usage_history(
+        self, limit: int = 25, session_id: str | None = None, since_iso: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return recent request usage records."""
+        where, params = self._usage_where(session_id=session_id, since_iso=since_iso)
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cur = await db.execute(
+                f"SELECT * FROM usage_ledger{where} ORDER BY id DESC LIMIT ?;",
+                (*params, limit),
+            )
+            return [dict(r) for r in await cur.fetchall()]
 
     async def reset_usage(self, session_id: str | None = None) -> int:
         """Clear usage ledger rows for a session or globally."""
