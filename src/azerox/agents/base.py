@@ -270,21 +270,41 @@ class BaseAgent:
 
                 if not calls:
                     cleaned_out = _TOOL_CALL_TAG_RE.sub("", _THINK_TAG_RE.sub("", resp.content)).strip()
+                    looks_like_unexecuted_draft = (
+                        resp.finish_reason == "length"
+                        or _PRE_ACTION_NARRATION_RE.search(cleaned_out) is not None
+                        or "<!DOCTYPE" in cleaned_out
+                        or "```html" in cleaned_out
+                    )
                     if (
                         self.allow_tools
                         and self.role in (AgentRole.ENGINEER, AgentRole.DESIGN, AgentRole.TESTER, AgentRole.DEBUGGER)
                         and tool_count == 0
-                        and it_idx < max_iters - 1
-                        and _PRE_ACTION_NARRATION_RE.search(cleaned_out)
+                        and it_idx < 2
+                        and looks_like_unexecuted_draft
                     ):
-                        messages.append(ChatMessage(role="assistant", content=resp.content))
                         messages.append(
                             ChatMessage(
                                 role="user",
-                                content="Do not describe what you will do—call write_file, edit_file, or run_command NOW to actually execute the task.",
+                                content="Do NOT write essays or paste code in chat—call write_file, edit_file, or run_command NOW.",
                             )
                         )
                         continue
+                    if (
+                        self.allow_tools
+                        and self.role in (AgentRole.ENGINEER, AgentRole.DESIGN)
+                        and tool_count == 0
+                        and resp.finish_reason == "length"
+                    ):
+                        return AgentResult(
+                            role=self.role.value,
+                            success=False,
+                            output="Response truncated before any file tool (write_file/edit_file) was called.",
+                            provider=provider.name,
+                            model=model,
+                            usage=total_usage,
+                            tool_calls_count=0,
+                        )
                     if completed_actions and (
                         not cleaned_out
                         or _PRE_ACTION_NARRATION_RE.search(cleaned_out)

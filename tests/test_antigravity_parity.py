@@ -416,3 +416,62 @@ def test_nonzero_run_command_does_not_crash_with_index_error(tmp_path: Path) -> 
         assert "Handled failing command cleanly" in res.output
 
     asyncio.run(_run())
+
+
+def test_engineer_truncated_html_draft_nudges_write_file_or_fails(tmp_path: Path) -> None:
+    from azerox.agents.roles import EngineerAgent
+
+    call_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_num
+        if request.url.path == "/api/chat":
+            call_num += 1
+            if call_num == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {"role": "assistant", "content": "<!DOCTYPE html><html><body>draft..."},
+                        "done_reason": "length",
+                        "prompt_eval_count": 20,
+                        "eval_count": 100,
+                    },
+                )
+            if call_num == 2:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"function": {"name": "write_file", "arguments": {"path": "html/index.html", "content": "<!DOCTYPE html><html></html>"}}}
+                            ],
+                        },
+                        "prompt_eval_count": 10,
+                        "eval_count": 10,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": "Wrote html/index.html."}, "prompt_eval_count": 5, "eval_count": 5},
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        ui = TerminalUI(console=Console(quiet=True))
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+            transport=httpx.MockTransport(handler),
+        )
+        await app.initialize()
+        app.approvals.mode = ExecutionMode.AUTONOMOUS
+        agent = EngineerAgent(router=app.router, toolbox=app.toolbox)
+        res = await agent.run("create html/index.html")
+        assert res.success is True
+        assert (tmp_path / "html" / "index.html").is_file()
+
+    asyncio.run(_run())

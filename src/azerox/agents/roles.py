@@ -44,8 +44,8 @@ class EngineerAgent(BaseAgent):
     role = AgentRole.ENGINEER
     system_prompt = (
         "You are the AZEROX Code Engineer Agent. Think through the problem like a senior software engineer: "
-        "locate relevant files, read existing code and patterns first, implement clean modular changes using "
-        "edit_file or write_file without clobbering unrelated code, and verify your changes by running tests or checks."
+        "locate relevant files, read existing code and patterns first, implement clean modular changes directly using "
+        "edit_file or write_file without pasting full code/essays in chat or clobbering unrelated files, and verify your changes by running tests or checks."
         + _CORE_DISCIPLINE
     )
 

@@ -189,7 +189,7 @@ class MultiAgentOrchestrator:
         cls = ROLE_AGENT_CLASSES.get(role, ROLE_AGENT_CLASSES[AgentRole.ENGINEER])
         acfg = self.config.agents.get(role.value)
         raw_max_tok = acfg.max_tokens if acfg else 2048
-        max_tok = max(raw_max_tok, 4096) if role in (AgentRole.ENGINEER, AgentRole.DESIGN) else raw_max_tok
+        max_tok = max(raw_max_tok, 8192) if role in (AgentRole.ENGINEER, AgentRole.DESIGN) else raw_max_tok
         return cls(
             router=self.router,
             toolbox=self.toolbox,
@@ -369,7 +369,7 @@ class MultiAgentOrchestrator:
         )
         ws_block = "" if "Workspace Context:" in goal else f"{self._workspace_brief()}\n\n"
         analysis_block = f"[Analysis]\n{analysis_context[:900]}\n\n" if analysis_context else ""
-        skills_summary = self.skills.catalog_summary() if self.skills is not None else ""
+        skills_summary = self.skills.catalog_summary(compact=True) if self.skills is not None else ""
         skills_block = f"{skills_summary}\n\n" if skills_summary else ""
         plan_prompt = (
             f"{ws_block}"
@@ -380,7 +380,7 @@ class MultiAgentOrchestrator:
             f"Request: {goal}\n\n"
             "Return ONLY a ```json ... ``` block:\n"
             '- Non-coding/general question: {"mode": "direct", "answer": "..."}\n'
-            "- Single focused task: 1-item JSON array with the best role.\n"
+            "- Single-file/HTML/landing-page/focused build: 1-item JSON array with role 'engineer' (do NOT add a separate 'design' essay step before 'engineer').\n"
             "- Multi-step build/fix/refactor: up to 5 dependency-ordered items with non-overlapping owned_paths.\n"
             "Array item keys: id, role (researcher|analyzer|data|system|design|engineer|tester|reviewer|security|docs|devops|debugger), "
             "title, description, dependencies (list), owned_paths (list)."
