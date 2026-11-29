@@ -73,3 +73,58 @@ def test_conversational_prompt_bypasses_developer_pipeline(tmp_path: Path) -> No
         assert len(calls) == 1
 
     asyncio.run(_run())
+
+
+def test_pipeline_grounding_refinement_and_structured_prompt(tmp_path: Path) -> None:
+    from azerox.agents.pipeline import MultiStagePipeline
+
+    messy = (
+        "╭────╮\n│ fix auth.py Traceback: ValueError: bad token │\n╰────╯\n"
+        "check https://example.com/docs and keep it single-file with pytest"
+    )
+    assert MultiStagePipeline.should_refine_input(messy) is True
+    assert MultiStagePipeline.should_refine_input("fix it") is True
+    assert MultiStagePipeline.should_refine_input("create a site like https://elevenlabs.io/") is True
+    assert MultiStagePipeline.should_refine_input("implement rate limiter middleware") is False
+
+    u = MultiStagePipeline.understand_input(messy, "Workspace: /tmp/demo")
+    assert "auth.py" in u.referenced_paths
+    assert "https://example.com/docs" in u.referenced_urls
+    assert any("ValueError" in e for e in u.error_snippets)
+    assert "single-file self-contained deliverable" in u.constraints
+
+    opt = MultiStagePipeline.optimize_prompt(u, "Workspace: /tmp/demo")
+    assert "[Structured Request Specification]" in opt
+    assert "Referenced Paths: auth.py" in opt
+    assert "Referenced URLs: https://example.com/docs" in opt
+    assert "Observed Errors:" in opt
+
+    def ollama_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"objective":"Fix ValueError in auth.py token check","constraints":["Keep single-file","Run pytest"],"deliverable":"Minimal code diff in auth.py","needs_clarification":false,"clarification_question":"","clarification_options":[]}',
+                    },
+                    "prompt_eval_count": 10,
+                    "eval_count": 20,
+                },
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            transport=httpx.MockTransport(ollama_handler),
+        )
+        await app.initialize()
+        refined = await MultiStagePipeline.refine_understanding_async(app.router, u, workspace_brief="Workspace: demo")
+        assert refined.goal == "Fix ValueError in auth.py token check"
+        assert refined.expected_output == "Minimal code diff in auth.py"
+        assert "Run pytest" in refined.constraints
+
+    asyncio.run(_run())

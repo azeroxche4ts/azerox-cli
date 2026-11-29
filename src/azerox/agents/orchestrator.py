@@ -480,10 +480,27 @@ class MultiAgentOrchestrator:
                 on_stream=on_stream,
             )
 
-        # Stages 1-4: Input -> Understanding -> Prompt Optimization -> Intent & Risk Classification -> Initial Analysis
+        # Stages 1-4: Capture & Ground -> Extract Intent/Constraints -> Resolve Ambiguity -> Structured Prompt
         ws_brief = self._workspace_brief()
         understanding = MultiStagePipeline.understand_input(goal, ws_brief)
-        classification = MultiStagePipeline.classify_intent(understanding.cleaned_command)
+        iu_cfg = self.config.agents.get(AgentRole.INPUT_UNDERSTANDING.value)
+        if (iu_cfg is None or iu_cfg.enabled) and MultiStagePipeline.should_refine_input(goal):
+            skills_brief = self.skills.catalog_summary(compact=True) if self.skills is not None else ""
+            understanding = await MultiStagePipeline.refine_understanding_async(
+                self.router,
+                understanding,
+                history_block=self._recent_history_block(),
+                workspace_brief=ws_brief,
+                skills_summary=skills_brief,
+            )
+        if understanding.needs_clarification and self.toolbox.question_handler is not None:
+            chosen = await self.toolbox.question_handler(
+                understanding.clarification_question,
+                understanding.clarification_options,
+            )
+            if chosen:
+                understanding.goal = f"{understanding.goal} — Clarification: {chosen}"
+        classification = MultiStagePipeline.classify_intent(understanding.goal)
         optimized_goal = MultiStagePipeline.optimize_prompt(understanding, ws_brief)
 
         total_usage = TokenUsage()
