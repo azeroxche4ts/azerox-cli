@@ -44,6 +44,8 @@ def migrate_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
                     migrated_agents[role] = cfg
             data["agents"] = migrated_agents
         data["config_version"] = 3
+    if data.get("token_budget") == 250_000:
+        data["token_budget"] = 0
     providers = data.get("providers")
     if isinstance(providers, dict) and "auto" in providers:
         cleaned = dict(providers)

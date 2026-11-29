@@ -254,11 +254,20 @@ class SkillManager:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [s for _, s in scored[:limit]]
 
-    def catalog_summary(self, max_items: int = 100) -> str:
-        """Return a compact summary of enabled installed skills and their SKILL.md paths."""
+    def catalog_summary(self, max_items: int = 100, *, compact: bool = False) -> str:
+        """Return a summary of enabled installed skills and their SKILL.md paths."""
         enabled = [s for s in self.list_skills() if s.enabled]
         if not enabled:
             return ""
+        if compact:
+            custom_first = [s for s in enabled if s.source != "builtin"]
+            builtins = [s for s in enabled if s.source == "builtin"]
+            lines = ["[Installed Skills (accessible via read_file)]"]
+            for s in custom_first[:15]:
+                lines.append(f"- {s.name} ({s.source}): {s.path}")
+            if builtins:
+                lines.append("Built-in skills: " + ", ".join(s.name for s in builtins))
+            return "\n".join(lines)
         lines = ["[Installed Skills (automatically accessible via read_file)]"]
         for s in enabled[:max_items]:
             desc = " ".join(s.description.split())

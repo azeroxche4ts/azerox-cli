@@ -43,7 +43,12 @@ class AgentResult:
 _JSON_TOOL_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
-_PRE_ACTION_NARRATION_RE = re.compile(r"(?:let me (?:write|create|build|generate)|i will now (?:write|create))\b", re.IGNORECASE)
+_PRE_ACTION_NARRATION_RE = re.compile(
+    r"(?:let(?:'s| me)\s+(?:start\s+by\s+|now\s+)?(?:writ(?:e|ing)|creat(?:e|ing)|build(?:ing)?|generat(?:e|ing))|"
+    r"i(?:'ll| will)(?:\s+now)?\s+(?:build|create|write|start|focus\s+on\s+creating)|"
+    r"now\s+i(?:'ll| will)\s+(?:write|create|build))\b",
+    re.IGNORECASE,
+)
 
 
 def _truncate_tool_output(text: str, limit: int = 2000) -> str:
@@ -265,6 +270,21 @@ class BaseAgent:
 
                 if not calls:
                     cleaned_out = _TOOL_CALL_TAG_RE.sub("", _THINK_TAG_RE.sub("", resp.content)).strip()
+                    if (
+                        self.allow_tools
+                        and self.role in (AgentRole.ENGINEER, AgentRole.DESIGN, AgentRole.TESTER, AgentRole.DEBUGGER)
+                        and tool_count == 0
+                        and it_idx < max_iters - 1
+                        and _PRE_ACTION_NARRATION_RE.search(cleaned_out)
+                    ):
+                        messages.append(ChatMessage(role="assistant", content=resp.content))
+                        messages.append(
+                            ChatMessage(
+                                role="user",
+                                content="Do not describe what you will do—call write_file, edit_file, or run_command NOW to actually execute the task.",
+                            )
+                        )
+                        continue
                     if completed_actions and (
                         not cleaned_out
                         or _PRE_ACTION_NARRATION_RE.search(cleaned_out)

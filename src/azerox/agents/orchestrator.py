@@ -189,7 +189,7 @@ class MultiAgentOrchestrator:
         cls = ROLE_AGENT_CLASSES.get(role, ROLE_AGENT_CLASSES[AgentRole.ENGINEER])
         acfg = self.config.agents.get(role.value)
         raw_max_tok = acfg.max_tokens if acfg else 2048
-        max_tok = max(raw_max_tok, 4096) if role == AgentRole.ENGINEER else raw_max_tok
+        max_tok = max(raw_max_tok, 4096) if role in (AgentRole.ENGINEER, AgentRole.DESIGN) else raw_max_tok
         return cls(
             router=self.router,
             toolbox=self.toolbox,
@@ -529,18 +529,16 @@ class MultiAgentOrchestrator:
 
         results: list[AgentResult] = []
         ws_brief = self._workspace_brief()
-        matched_skills = self.skills.match_for_goal(goal, limit=3) if self.skills is not None else []
+        matched_skills = self.skills.match_for_goal(goal, limit=2) if self.skills is not None else []
         matched_ctx = "\n\n".join(
-            f"[Installed Skill: {s.name} ({s.path})]\n{s.read_instructions(max_chars=2500)}"
+            f"[Installed Skill: {s.name} ({s.path})]\n{s.read_instructions(max_chars=1500)}"
             for s in matched_skills
         )
-        skills_catalog = self.skills.catalog_summary() if self.skills is not None else ""
+        skills_catalog = self.skills.catalog_summary(compact=True) if self.skills is not None else ""
         skill_ctx = "\n\n".join(p for p in (matched_ctx, skills_catalog) if p)
         history_ctx = self._recent_history_block()
 
         async def _run_node(node: TaskNode, dep_outputs: dict[str, str]) -> str:
-            if total_usage.total_tokens >= self.config.token_budget:
-                raise RuntimeError(f"Token budget ({self.config.token_budget}) exceeded")
             if total_usage.cost_usd >= self.config.cost_budget_usd > 0:
                 raise RuntimeError(f"Cost budget (${self.config.cost_budget_usd:.2f}) exceeded")
 

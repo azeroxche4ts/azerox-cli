@@ -1936,8 +1936,10 @@ class AzeroxApp:
                     [
                         "Session Tokens",
                         f"{sess['total_tokens']:,}",
-                        f"{self.config.token_budget:,}",
-                        f"{max(0, self.config.token_budget - sess['total_tokens']):,}",
+                        "Unlimited" if self.config.token_budget <= 0 else f"{self.config.token_budget:,}",
+                        "Unlimited"
+                        if self.config.token_budget <= 0
+                        else f"{max(0, self.config.token_budget - sess['total_tokens']):,}",
                     ],
                     [
                         "Total Cost (USD)",
