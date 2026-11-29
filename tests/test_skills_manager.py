@@ -117,7 +117,22 @@ def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
         "data-viz",
         "content-writer",
         "llm-customization",
+        "git-workflow",
+        "docker-kubernetes",
+        "sql-migrations",
+        "cicd-github-actions",
+        "perf-profiling",
+        "react-nextjs",
+        "fastapi-services",
+        "cli-tui-builder",
+        "incident-postmortem",
+        "mcp-server-builder",
+        "linux-kali-tooling",
+        "release-packaging",
     }.issubset(builtin_names)
+    assert len(builtin_names) >= 63
+    assert any(s.name == "docker-kubernetes" for s in mgr.match_for_goal("build multi-stage dockerfile and kubernetes probes"))
+    assert any(s.name == "mcp-server-builder" for s in mgr.match_for_goal("create json-rpc mcp server for azerox"))
     assert any(s.name == "pdf" for s in mgr.match_for_goal("merge pdf and ocr scanned file"))
     assert any(s.name == "xlsx" for s in mgr.match_for_goal("create xlsx spreadsheet with formulas"))
     assert any(s.name == "llm-customization" for s in mgr.match_for_goal("prepare jsonl data for qlora fine-tuning and rag"))

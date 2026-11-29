@@ -254,7 +254,7 @@ class SkillManager:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [s for _, s in scored[:limit]]
 
-    def catalog_summary(self, max_items: int = 80) -> str:
+    def catalog_summary(self, max_items: int = 100) -> str:
         """Return a compact summary of enabled installed skills and their SKILL.md paths."""
         enabled = [s for s in self.list_skills() if s.enabled]
         if not enabled:
