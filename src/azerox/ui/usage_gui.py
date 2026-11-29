@@ -76,7 +76,7 @@ def launch_usage_tokens_gui(
     gold_fg = "#e9bf6c"
     danger_fg = "#ff8798"
 
-    root.title("AZEROX · USAGE & QUOTAS")
+    root.title("Azerox CLI · USAGE & QUOTAS")
     root.configure(bg=bg)
     root.geometry("1060x780")
     root.minsize(840, 620)

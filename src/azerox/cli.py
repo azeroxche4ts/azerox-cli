@@ -38,7 +38,7 @@ def main(
     workspace: Path | None,
     setup: bool,
 ) -> None:
-    """AZEROX — Multi-Agent AI Terminal Engineering System."""
+    """Azerox CLI — Multi-Agent AI Terminal Engineering System."""
     if setup:
         cfg = load_config(workspace=workspace)
         vault = SecretVault()

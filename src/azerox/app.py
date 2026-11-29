@@ -389,7 +389,7 @@ class AzeroxApp:
         self.brain.append_transcript("user", prompt)
         self.brain.append_transcript("assistant", report.summary, extra={"task_id": report.task_id, "elapsed_s": elapsed})
         self.brain.write_task_log(report.task_id, report.summary)
-        title = f"AZEROX • {elapsed}s" if report.success else f"AZEROX • FAILED ({elapsed}s)"
+        title = f"Azerox CLI • {elapsed}s" if report.success else f"Azerox CLI • FAILED ({elapsed}s)"
         self.ui.print_markdown(title, report.summary)
         seen_paths: dict[str, tuple[str, Path, bool]] = {}
         for ch in self.patches.history[patches_before:]:
@@ -1685,7 +1685,7 @@ class AzeroxApp:
             since_iso = self._since_iso_for(sub)
             ov = await self.store.get_usage_summary(None, since_iso=since_iso)
             self.ui.print_table(
-                f"AZEROX Usage Overview ({sub})",
+                f"Azerox CLI Usage Overview ({sub})",
                 ["Total Tokens", "Input", "Output", "Requests", "Local %", "Est. Cost", "Avg Latency"],
                 [
                     [
@@ -1903,7 +1903,7 @@ class AzeroxApp:
         healths = await self.registry.health_check_all()
         for name, h in healths.items():
             checks.append([f"Provider:{name}", "OK" if h.healthy else "UNAVAILABLE", h.message])
-        self.ui.print_table("AZEROX Doctor", ["Check", "Status", "Details"], checks)
+        self.ui.print_table("Azerox CLI Doctor", ["Check", "Status", "Details"], checks)
 
     async def repl(self) -> None:
         self.ui.print_banner(self.config, self.workspace)

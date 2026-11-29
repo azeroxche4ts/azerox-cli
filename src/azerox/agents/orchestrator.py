@@ -206,7 +206,7 @@ class MultiAgentOrchestrator:
             on_activity("ASSISTANT", f"Answering directly on {provider.name}/{model}")
         skills_summary = self.skills.catalog_summary() if self.skills is not None else ""
         sys_content = (
-            "You are AZEROX, an intelligent, versatile AI assistant. "
+            "You are Azerox CLI, an intelligent, versatile AI assistant. "
             "Analyze the user's question and answer directly, clearly, and concisely. "
             "Only discuss codebase engineering if the user asks about the codebase."
         )

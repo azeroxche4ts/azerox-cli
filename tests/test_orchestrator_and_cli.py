@@ -402,7 +402,7 @@ def test_cli_help_and_version() -> None:
     runner = CliRunner()
     res = runner.invoke(cli_main, ["--help"])
     assert res.exit_code == 0
-    assert "AZEROX" in res.output
+    assert "Azerox CLI" in res.output
 
 
 def test_agent_timeout_default_and_v1_migration(tmp_path: Path) -> None:

@@ -276,7 +276,7 @@ class TerminalUI:
         p = self.palette
 
         brand = Text()
-        brand.append("▲ AZEROX", style=f"bold {p['primary']}")
+        brand.append("▲ Azerox CLI", style=f"bold {p['primary']}")
         brand.append(f"  v{__version__}", style=f"{p['accent']}")
         brand.append("  ·  AI Engineering & Assistant Terminal", style="dim white")
 

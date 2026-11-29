@@ -364,7 +364,7 @@ def launch_key_setup_gui(
     gold_fg = "#e9bf6c"
     danger_fg = "#ff8798"
 
-    root.title("AZEROX — API & Provider Manager")
+    root.title("Azerox CLI — API & Provider Manager")
     root.configure(bg=bg)
     root.geometry("1180x800")
     root.minsize(920, 640)
@@ -445,7 +445,7 @@ def launch_key_setup_gui(
     )
     btxt = tk.Frame(brand_left, bg=bg)
     btxt.pack(side=tk.LEFT)
-    tk.Label(btxt, text="AZEROX — API & Provider Manager", font=("Sans", 15, "bold"), bg=bg, fg=fg).pack(anchor="w")
+    tk.Label(btxt, text="Azerox CLI — API & Provider Manager", font=("Sans", 15, "bold"), bg=bg, fg=fg).pack(anchor="w")
     tk.Label(
         btxt,
         text=f"One dashboard for credentials, models, endpoints, quotas and routing  ·  Theme: {theme['label']}",
