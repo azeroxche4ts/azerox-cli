@@ -73,6 +73,12 @@ CUSTOM_PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "default_model": "meta/llama-3.1-70b-instruct",
         "env_var": "NVIDIA_API_KEY",
     },
+    "freellmapi": {
+        "label": "FreeLLMAPI",
+        "base_url": "http://localhost:3001/v1",
+        "default_model": "auto",
+        "env_var": "FREELLMAPI_API_KEY",
+    },
 }
 
 PROVIDER_ENV_VARS: dict[str, str] = {

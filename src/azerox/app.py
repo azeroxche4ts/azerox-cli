@@ -41,6 +41,7 @@ from azerox.routing.router import ModelRouter
 from azerox.skills.manager import SkillManager
 from azerox.security.audit import AuditLogger
 from azerox.security.scanner_sec import SecurityScanner
+from azerox.tasks.brain import ConversationBrain
 from azerox.tasks.persistence import StateStore
 from azerox.tools.approvals import ApprovalManager
 from azerox.tools.shell import run_command_async
@@ -81,7 +82,7 @@ SLASH_COMMANDS: dict[str, str] = {
     "/export": "Export session summary & tasks to Markdown (/export <file.md>)",
     "/cost": "Show token usage and estimated USD cost",
     "/usage": "AI Usage & Cost Dashboard (/usage [today|week|month|all|providers|models|agents|costs|limits|history|export|reset])",
-    "/tokens": "Token & Context Inspector (/tokens [current|prompt|response|context|history|model|agents|estimate|compare|breakdown|budget])",
+    "/brain": "Inspect per-conversation brain/ storage (artifacts, scratch, uploads, logs)",
     "/history": "Show recent AZEROX sessions",
     "/resume": "Resume a previous session (/resume <session_id>)",
     "/undo": "Revert the most recent recorded file edit",
@@ -158,6 +159,7 @@ class AzeroxApp:
             config_dir=self.config_dir,
         )
         self.session_id: str = "default"
+        self.brain = ConversationBrain(self.data_dir, self.session_id)
         self._task_queue: asyncio.Queue[str] | None = None
         self._current_run_task: asyncio.Task[None] | None = None
         self._active_tasks: set[asyncio.Task[object]] = set()
@@ -171,6 +173,10 @@ class AzeroxApp:
             skills=self.skills,
         )
 
+    def _sync_brain(self) -> None:
+        self.brain = ConversationBrain(self.data_dir, self.session_id)
+        self.brain.ensure_layout()
+
     async def initialize(self) -> None:
         await self.store.initialize()
         self.session_id = await self.store.create_session(
@@ -179,6 +185,7 @@ class AzeroxApp:
             self.config.default_provider,
             self.config.default_model,
         )
+        self._sync_brain()
 
     def _refresh_gateway(self) -> None:
         self.registry = build_registry(self.config, self.vault, transport=self.transport)
@@ -279,8 +286,6 @@ class AzeroxApp:
                 return
             if self.ui.is_interactive:
                 msg = message.strip() or f"{norm} active"
-                if msg.startswith("Running on "):
-                    return
                 monitor.add_event(norm, msg)
                 if rkey in ("ANALYZER", "PLANNER", "VERIFIER"):
                     done_words = ("understood", "classified", "created", "generated", "passed", "complete")
@@ -294,6 +299,9 @@ class AzeroxApp:
             self.ui.print_activity(norm)
 
         def _on_checklist(steps: list[tuple[str, str, str]]) -> None:
+            for idx, (role, title, status) in enumerate(steps):
+                if status in ("running", "done", "failed"):
+                    self.brain.record_step(f"step_{idx + 1}", role, title, status)
             if self.ui.is_interactive:
                 for st in monitor.stages:
                     if st["role"] in ("ANALYZER", "PLANNER") and st["status"] == "running":
@@ -342,7 +350,13 @@ class AzeroxApp:
 
         try:
             if self.ui.is_interactive:
-                with Live(monitor.render(), console=self.ui.console, auto_refresh=False, transient=False) as live:
+                with Live(
+                    monitor.render(),
+                    console=self.ui.console,
+                    auto_refresh=False,
+                    transient=False,
+                    vertical_overflow="ellipsis",
+                ) as live:
                     live_ref["live"] = live
                     report = await active_task
                     live.update(monitor.render(), refresh=True)
@@ -372,6 +386,9 @@ class AzeroxApp:
                     pass
 
         elapsed = round(time.monotonic() - start, 2)
+        self.brain.append_transcript("user", prompt)
+        self.brain.append_transcript("assistant", report.summary, extra={"task_id": report.task_id, "elapsed_s": elapsed})
+        self.brain.write_task_log(report.task_id, report.summary)
         title = f"AZEROX • {elapsed}s" if report.success else f"AZEROX • FAILED ({elapsed}s)"
         self.ui.print_markdown(title, report.summary)
         seen_paths: dict[str, tuple[str, Path, bool]] = {}
@@ -413,6 +430,7 @@ class AzeroxApp:
                     self.config.default_provider,
                     self.config.default_model,
                 )
+            self._sync_brain()
             self.ui.clear()
             self.ui.print_banner(self.config, self.workspace)
             if stopped:
@@ -526,6 +544,11 @@ class AzeroxApp:
             save_config(self.config, config_dir=self.config_dir)
             self._redraw_top_banner()
             self.ui.print_info(f"Switched provider to {target} (model: {self.config.default_model})")
+            prov_obj = self.registry.get(target)
+            if prov_obj is not None and not prov_obj.is_local and target != "openai_compatible" and not prov_obj.api_key:
+                self.ui.print_info(
+                    f"Warning: No API key configured for '{target}'. Add one with '/keys add {target}' or '/setup'; until then, requests will fall back."
+                )
             return True
 
         if cmd in ("/models", "/model"):
@@ -804,10 +827,6 @@ class AzeroxApp:
             await self._handle_usage(args)
             return True
 
-        if cmd == "/tokens":
-            await self._handle_tokens(args)
-            return True
-
         if cmd == "/history":
             sessions = await self.store.list_sessions()
             rows = [[s["id"], s["provider"], s["model"], s["mode"], s["updated_at"][:19]] for s in sessions]
@@ -841,7 +860,25 @@ class AzeroxApp:
                 self.ui.print_error(f"Session '{args[0]}' not found.")
                 return True
             self.session_id = sess["id"]
+            self._sync_brain()
             self.ui.print_info(f"Resumed session {self.session_id} ({sess['provider']}/{sess['model']})")
+            return True
+
+        if cmd == "/brain":
+            self.brain.ensure_layout()
+            artifacts = self.brain.list_artifacts()
+            scratch_cnt = len(list(self.brain.scratch_dir.iterdir()))
+            upload_cnt = len(list(self.brain.user_uploaded_dir.iterdir()))
+            task_cnt = len(list(self.brain.tasks_dir.glob("*.log")))
+            rows = [
+                ["Root", str(self.brain.root)],
+                ["Artifacts (.md)", ", ".join(p.name for p, _ in artifacts) or "none"],
+                ["Scratch files", str(scratch_cnt)],
+                ["User uploads", str(upload_cnt)],
+                ["Task logs", str(task_cnt)],
+                ["Transcript", str(self.brain.transcript_path)],
+            ]
+            self.ui.print_table(f"Conversation Brain ({self.session_id})", ["Section", "Details"], rows)
             return True
 
         if cmd == "/undo":
@@ -1045,13 +1082,13 @@ class AzeroxApp:
     async def _handle_keys(self, args: list[str]) -> None:
         if not args:
             selected_action = await self.ui.select_option(
-                "API Key Management",
+                "KEYS & CREDENTIALS",
                 [
-                    ("gui", "Open GUI Setup", "Graphical API Key & Provider Setup window"),
-                    ("list", "List Keys", "Show configured vault and environment keys"),
-                    ("add", "Add Key", "Store an encrypted API key in vault"),
-                    ("test", "Test Keys", "Verify connectivity for configured providers"),
-                    ("remove", "Remove Key", "Delete a stored key from vault"),
+                    ("gui", "Open API & Provider Manager", "Graphical /setup dashboard for credentials, models, quotas & routing"),
+                    ("list", "List Credentials", "Show configured vault and environment keys"),
+                    ("add", "Add Credential", "Store an encrypted API key in vault"),
+                    ("test", "Validate Keys", "Verify connectivity for configured providers"),
+                    ("remove", "Remove / Disable Key", "Delete a stored key from vault"),
                 ],
             )
             sub = selected_action or "list"
@@ -1072,8 +1109,8 @@ class AzeroxApp:
             return
 
         if sub == "list":
-            paid_set = {"openai", "anthropic", "deepseek", "mistral", "xai", "together", "perplexity", "fireworks"}
-            free_set = {"gemini", "openrouter", "groq", "cerebras", "nvidia"}
+            paid_set = {"openai", "anthropic", "deepseek", "mistral", "xai", "together", "perplexity", "fireworks", "cerebras"}
+            free_set = {"gemini", "openrouter", "groq", "nvidia"}
             local_set = {"ollama"}
 
             def _tier_for(prov_name: str) -> str:
@@ -1854,288 +1891,6 @@ class AzeroxApp:
         self.ui.print_error(
             "Usage: /usage [today|week|month|all|providers|models|agents|categories|costs|limits|history|export [json|csv]|reset [session|all]]"
         )
-
-    async def _handle_tokens(self, args: list[str]) -> None:
-        import os
-
-        if not args:
-            if self.ui.is_interactive and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-                try:
-                    launch_usage_tokens_gui(
-                        self.config,
-                        self.store,
-                        self.session_id,
-                        initial_tab="tokens",
-                        workspace=self.workspace,
-                        workspace_brief=self.orchestrator._workspace_brief(),
-                        history_messages=self.orchestrator.history,
-                    )
-                    return
-                except RuntimeError:
-                    pass
-            choice = await self.ui.select_option(
-                "AZEROX Token & Context Inspector",
-                [
-                    ("gui", "Open Graphical Inspector", "Visual /usage & /tokens dashboard window"),
-                    ("current", "Current Request & Context", "Input/output tokens and context utilization"),
-                    ("prompt", "Prompt Breakdown", "System, history, and workspace context token estimates"),
-                    ("context", "Context Window", "Context limit, used capacity, and remaining space"),
-                    ("history", "Request History", "Per-request token counts in this session"),
-                    ("agents", "Agent Breakdown", "Token usage per agent in this session"),
-                    ("summary", "Session & Global Totals", "Summary across current and all sessions"),
-                    ("reset", "Reset Session Usage", "Clear token usage for current session"),
-                ],
-            )
-            sub = choice or "current"
-        else:
-            sub = args[0].lower()
-
-        if sub == "gui":
-            try:
-                launch_usage_tokens_gui(
-                    self.config,
-                    self.store,
-                    self.session_id,
-                    initial_tab="tokens",
-                    workspace=self.workspace,
-                    workspace_brief=self.orchestrator._workspace_brief(),
-                    history_messages=self.orchestrator.history,
-                )
-            except RuntimeError as exc:
-                self.ui.print_error(str(exc))
-            return
-
-        ctx_window = 32768
-        active_prov = self.config.default_provider
-        active_model = self.config.default_model
-        if active_prov == "auto":
-            dec = self.router.resolve()
-            active_prov, active_model = dec.provider_name, dec.model
-
-        if sub in ("current", "breakdown"):
-            hist = await self.store.list_usage_history(limit=5, session_id=self.session_id)
-            sess = await self.store.get_usage_summary(self.session_id)
-            latest = hist[0] if hist else None
-            in_tok = int(latest["prompt_tokens"]) if latest else 0
-            out_tok = int(latest["completion_tokens"]) if latest else 0
-            tot_tok = in_tok + out_tok
-            util_pct = round((sess["total_tokens"] / ctx_window) * 100.0, 1) if ctx_window else 0.0
-            self.ui.print_table(
-                f"Token Inspector • {active_prov}/{active_model}",
-                ["Metric", "Latest Request", "Session Total"],
-                [
-                    ["Input / Prompt", f"{in_tok:,}", f"{sess['prompt_tokens']:,}"],
-                    ["Output / Completion", f"{out_tok:,}", f"{sess['completion_tokens']:,}"],
-                    ["Cached Input", str(latest.get("cached_tokens", 0) if latest else 0), f"{sess['cached_tokens']:,}"],
-                    ["Reasoning", str(latest.get("reasoning_tokens", 0) if latest else 0), f"{sess['reasoning_tokens']:,}"],
-                    ["Total Processed", f"{tot_tok:,}", f"{sess['total_tokens']:,}"],
-                    ["Context Utilization", "-", f"{util_pct}% of {ctx_window:,}"],
-                ],
-            )
-            if sub == "breakdown":
-                by_ag = await self.store.get_usage_by_agent(self.session_id)
-                rows = [
-                    [r["agent_role"], str(r["calls"]), f"{r['prompt_tokens']:,}", f"{r['completion_tokens']:,}", f"{r['total_tokens']:,}"]
-                    for r in by_ag
-                ]
-                self.ui.print_table(
-                    "Session Token Breakdown by Agent",
-                    ["Agent", "Calls", "Input", "Output", "Total"],
-                    rows or [["-", "0", "0", "0", "0"]],
-                )
-            return
-
-        if sub == "prompt":
-            ws_brief = self.orchestrator._workspace_brief()
-            hist_chars = sum(len(m.content) for m in self.orchestrator.history)
-            ws_tok = max(1, len(ws_brief) // 4)
-            hist_tok = hist_chars // 4
-            sys_tok = 220
-            self.ui.print_table(
-                "Prompt Token Breakdown (Estimated)",
-                ["Component", "Est. Tokens"],
-                [
-                    ["System & Role Discipline", str(sys_tok)],
-                    ["Workspace Context", str(ws_tok)],
-                    ["Conversation History", f"{hist_tok} ({len(self.orchestrator.history)} msgs)"],
-                    ["Total Base Prompt", str(sys_tok + ws_tok + hist_tok)],
-                ],
-            )
-            return
-
-        if sub == "response":
-            hist = await self.store.list_usage_history(limit=1, session_id=self.session_id)
-            if not hist:
-                self.ui.print_info("No responses recorded in this session yet.")
-                return
-            latest = hist[0]
-            self.ui.print_info(
-                f"Latest response ({latest['provider']}/{latest['model']}): "
-                f"{latest['completion_tokens']} output tokens, {latest['prompt_tokens']} input tokens."
-            )
-            return
-
-        if sub == "context":
-            sess = await self.store.get_usage_summary(self.session_id)
-            used = sess["total_tokens"]
-            rem = max(0, ctx_window - used)
-            pct = round((used / ctx_window) * 100.0, 1) if ctx_window else 0.0
-            self.ui.print_table(
-                f"Context Window • {active_prov}/{active_model}",
-                ["Context Window", "Tokens Used", "Utilization", "Remaining"],
-                [[f"{ctx_window:,}", f"{used:,}", f"{pct}%", f"{rem:,}"]],
-            )
-            return
-
-        if sub == "history":
-            hist = await self.store.list_usage_history(limit=20, session_id=self.session_id)
-            rows = [
-                [
-                    str(h["created_at"])[:19],
-                    f"{h['provider']}/{h['model']}",
-                    str(h["agent_role"]),
-                    str(h["prompt_tokens"]),
-                    str(h["completion_tokens"]),
-                    str(h["prompt_tokens"] + h["completion_tokens"]),
-                ]
-                for h in hist
-            ]
-            self.ui.print_table(
-                f"Session Token History ({self.session_id})",
-                ["Time", "Provider / Model", "Agent", "Input", "Output", "Total"],
-                rows or [["-", "-", "-", "0", "0", "0"]],
-            )
-            return
-
-        if sub == "agents":
-            by_ag = await self.store.get_usage_by_agent(self.session_id)
-            rows = [
-                [r["agent_role"], str(r["calls"]), f"{r['prompt_tokens']:,}", f"{r['completion_tokens']:,}", f"{r['total_tokens']:,}"]
-                for r in by_ag
-            ]
-            self.ui.print_table(
-                f"Session Agent Tokens ({self.session_id})",
-                ["Agent", "Calls", "Input", "Output", "Total"],
-                rows or [["-", "0", "0", "0", "0"]],
-            )
-            return
-
-        if sub == "estimate":
-            sample = " ".join(args[1:]).strip()
-            if not sample:
-                self.ui.print_error('Usage: /tokens estimate "<text>"')
-                return
-            est = max(1, round(len(sample) / 4))
-            self.ui.print_info(f"Estimated tokens: ~{est} ({len(sample)} chars, {len(sample.split())} words)")
-            return
-
-        if sub == "compare":
-            sample = " ".join(args[1:]).strip() or "Sample prompt"
-            est = max(1, round(len(sample) / 4))
-            rows = []
-            for p_name, p_cfg in sorted(self.config.providers.items()):
-                if not p_cfg.enabled:
-                    continue
-                m_name = p_cfg.default_model or "-"
-                rows.append([p_name, m_name, f"~{est}", f"{round((est / 32768) * 100, 2)}% of 32K"])
-            self.ui.print_table("Model Token Comparison", ["Provider", "Default Model", "Est. Tokens", "Context Share"], rows)
-            return
-
-        if sub in ("summary", "all", "list", "model"):
-            sess = await self.store.get_usage_summary(self.session_id)
-            total = await self.store.get_usage_summary(None)
-            self.ui.print_table(
-                "Token & Budget Summary",
-                ["Scope", "Prompt", "Completion", "Total Tokens", "Est. Cost", "Budget"],
-                [
-                    [
-                        "Current Session",
-                        str(sess["prompt_tokens"]),
-                        str(sess["completion_tokens"]),
-                        str(sess["total_tokens"]),
-                        f"${sess['cost_usd']:.4f}",
-                        f"{sess['total_tokens']}/{self.config.token_budget}",
-                    ],
-                    [
-                        "All Sessions",
-                        str(total["prompt_tokens"]),
-                        str(total["completion_tokens"]),
-                        str(total["total_tokens"]),
-                        f"${total['cost_usd']:.4f}",
-                        f"${total['cost_usd']:.2f}/${self.config.cost_budget_usd:.2f}",
-                    ],
-                ],
-            )
-            by_ai = await self.store.get_usage_by_provider(None)
-            rows = [
-                [
-                    r["provider"],
-                    r["model"],
-                    str(r["calls"]),
-                    str(r["prompt_tokens"]),
-                    str(r["completion_tokens"]),
-                    str(r["total_tokens"]),
-                    f"${r['cost_usd']:.4f}",
-                ]
-                for r in by_ai
-            ]
-            self.ui.print_table(
-                "Usage by AI Provider & Model",
-                ["Provider", "Model", "Calls", "Prompt", "Completion", "Total", "Est. Cost"],
-                rows or [["-", "-", "0", "0", "0", "0", "$0.0000"]],
-            )
-            return
-
-        if sub == "session":
-            by_ai = await self.store.get_usage_by_provider(self.session_id)
-            rows = [
-                [
-                    r["provider"],
-                    r["model"],
-                    str(r["calls"]),
-                    str(r["prompt_tokens"]),
-                    str(r["completion_tokens"]),
-                    str(r["total_tokens"]),
-                    f"${r['cost_usd']:.4f}",
-                ]
-                for r in by_ai
-            ]
-            self.ui.print_table(
-                f"Session Usage by AI ({self.session_id})",
-                ["Provider", "Model", "Calls", "Prompt", "Completion", "Total", "Est. Cost"],
-                rows or [["-", "-", "0", "0", "0", "0", "$0.0000"]],
-            )
-            return
-
-        if sub == "budget":
-            if len(args) < 2:
-                self.ui.print_info(
-                    f"Token budget: {self.config.token_budget} | Cost budget: ${self.config.cost_budget_usd:.2f}. "
-                    "Usage: /tokens budget <tokens> [cost_usd]"
-                )
-                return
-            try:
-                new_tokens = int(args[1])
-                if new_tokens < 1000:
-                    raise ValueError("Token budget must be >= 1000")
-                self.config.token_budget = new_tokens
-                if len(args) >= 3:
-                    self.config.cost_budget_usd = max(0.0, float(args[2]))
-                save_config(self.config, config_dir=self.config_dir)
-                self.ui.print_info(
-                    f"Updated budget: {self.config.token_budget} tokens, ${self.config.cost_budget_usd:.2f} USD."
-                )
-            except ValueError as exc:
-                self.ui.print_error(str(exc))
-            return
-
-        if sub == "reset":
-            scope = args[1].lower() if len(args) >= 2 else "session"
-            deleted = await self.store.reset_usage(None if scope == "all" else self.session_id)
-            self.ui.print_info(f"Cleared {deleted} usage record(s) ({scope}).")
-            return
-
-        self.ui.print_error("Usage: /tokens [summary|session|budget <tokens> [cost_usd]|reset [session|all]]")
 
     async def _handle_doctor(self) -> None:
         checks: list[list[str]] = [

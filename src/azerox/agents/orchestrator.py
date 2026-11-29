@@ -11,7 +11,13 @@ from azerox.agents.base import ActivityCallback, AgentResult, BaseAgent
 from azerox.agents.pipeline import MultiStagePipeline
 from azerox.agents.roles import ROLE_AGENT_CLASSES
 from azerox.config.models import AgentRole, AzeroxConfig
-from azerox.providers.base import ChatMessage, ProviderError, TokenUsage
+from azerox.providers.base import (
+    ChatMessage,
+    ProviderAuthError,
+    ProviderError,
+    ProviderUnavailableError,
+    TokenUsage,
+)
 from azerox.routing.policies import RoutingRequest
 from azerox.routing.router import ModelRouter
 from azerox.skills.manager import SkillManager
@@ -26,7 +32,8 @@ _JSON_BLOCK_RE = re.compile(r"```json\s*(\[.*?\]|\{.*?\})\s*```", re.DOTALL)
 
 _GREETING_RE = re.compile(
     r"^(?:hi|hello|hey|yo|hiya|sup|greetings|good\s+(?:morning|afternoon|evening)|"
-    r"thanks|thank\s+you|thx|ok|okay|how\s+are\s+you|who\s+are\s+you|what\s+can\s+you\s+do)[!?. ]*$",
+    r"thanks|thank\s+you|thx|ok|okay|how\s+are\s+you|who\s+are\s+you|what\s+can\s+you\s+do|"
+    r"tell\s+me\s+about\s+(?:you|yourself)|introduce\s+yourself|what\s+are\s+you)[!?. ]*$",
     re.IGNORECASE,
 )
 
@@ -50,10 +57,25 @@ def _fallback_plan_for_goal(goal: str, enabled_roles: set[str]) -> list[TaskNode
         chosen = role.value if role.value in enabled_roles else AgentRole.ENGINEER.value
         return [TaskNode(id="t1", role=chosen, title=title, description=goal, max_retries=0)]
 
-    build_verbs = ("implement", "create", "build", "add ", "refactor", "write code", "modify", "update ", "fix ")
+    build_verbs = (
+        "implement",
+        "create",
+        "build",
+        "built",
+        "make ",
+        "develop",
+        "generate",
+        "add ",
+        "refactor",
+        "write code",
+        "write ",
+        "modify",
+        "update ",
+        "fix ",
+    )
     has_build_intent = any(v in lower for v in build_verbs)
 
-    if any(k in lower for k in ("security", "vulnerab", "audit", "cve", "xss", "sqli", "secret", "pentest")):
+    if any(k in lower for k in ("security", "vulnerab", "audit", "cve", "xss", "sqli", "secret", "pentest")) and not has_build_intent:
         return _pick(AgentRole.SECURITY, "Analyze security question")
     if any(k in lower for k in ("traceback", "exception", "stack trace", "crash", "failing", "debug")) and not has_build_intent:
         return _pick(AgentRole.DEBUGGER, "Diagnose issue")
@@ -145,9 +167,17 @@ class MultiAgentOrchestrator:
             router=self.router,
             toolbox=self.toolbox,
             max_iterations=self.config.max_iterations,
-            timeout_seconds=acfg.timeout_seconds if acfg else 120,
+            timeout_seconds=acfg.timeout_seconds if acfg else 600,
             temperature=acfg.temperature if acfg else 0.2,
-            max_tokens=acfg.max_tokens if acfg else 4096,
+            max_tokens=acfg.max_tokens if acfg else 2048,
+        )
+
+    def _recent_history_block(self, limit: int = 4, max_chars: int = 240) -> str:
+        if not self.history:
+            return ""
+        recent = self.history[-limit:]
+        return "[Recent Conversation]\n" + "\n".join(
+            f"{m.role}: {m.content[:max_chars]}" for m in recent
         )
 
     def _workspace_brief(self) -> str:
@@ -174,14 +204,22 @@ class MultiAgentOrchestrator:
         )
         if on_activity:
             on_activity("ASSISTANT", f"Answering directly on {provider.name}/{model}")
+        skills_summary = self.skills.catalog_summary() if self.skills is not None else ""
+        sys_content = (
+            "You are AZEROX, an intelligent, versatile AI assistant. "
+            "Analyze the user's question and answer directly, clearly, and concisely. "
+            "Only discuss codebase engineering if the user asks about the codebase."
+        )
+        if skills_summary:
+            sys_content += (
+                "\n\nYou have automatic access to the following installed skills "
+                "(users do not need to tell you skill names/paths):\n"
+                f"{skills_summary}"
+            )
         messages = [
             ChatMessage(
                 role="system",
-                content=(
-                    "You are AZEROX, an intelligent, versatile AI assistant. "
-                    "Analyze the user's question and answer directly, clearly, and concisely. "
-                    "Only discuss codebase engineering if the user asks about the codebase."
-                ),
+                content=sys_content,
             ),
             *self.history,
             ChatMessage(role="user", content=goal),
@@ -199,11 +237,12 @@ class MultiAgentOrchestrator:
                         and self.router.config.default_model.lower() != "auto"
                     ):
                         raise
-                    nxt = self.router.next_fallback(
+                    nxt = await self.router.next_fallback_async(
                         AgentRole.PLANNER,
                         tried,
                         current_provider=provider.name,
                         current_model=model,
+                        skip_same_provider=isinstance(exc, (ProviderAuthError, ProviderUnavailableError)),
                     )
                     if nxt is None:
                         raise
@@ -276,41 +315,37 @@ class MultiAgentOrchestrator:
             on_activity("PLANNER", "Analyzing request and planning approach")
 
         planner = self._build_agent(AgentRole.PLANNER)
-        history_ctx = ""
-        if self.history:
-            recent = self.history[-6:]
-            history_ctx = "[Recent Conversation]\n" + "\n".join(
-                f"{m.role}: {m.content[:400]}" for m in recent
-            ) + "\n\n"
+        planner.max_tokens = min(planner.max_tokens, 1024)
+        history_block = self._recent_history_block()
+        history_ctx = f"{history_block}\n\n" if history_block else ""
         plan_mode_note = (
-            "IMPORTANT: Active execution mode is PLAN (read-only). Do NOT schedule file modifications; "
-            "assign only read-only analysis/planning steps (e.g. 'researcher' or 'security').\n\n"
+            "MODE=PLAN (read-only): schedule only read-only roles (researcher/analyzer/security).\n\n"
             if self.config.execution_mode.value == "plan"
             else ""
         )
-        analysis_block = f"[Initial Analysis]\n{analysis_context[:1500]}\n\n" if analysis_context else ""
+        ws_block = "" if "Workspace Context:" in goal else f"{self._workspace_brief()}\n\n"
+        analysis_block = f"[Analysis]\n{analysis_context[:900]}\n\n" if analysis_context else ""
+        skills_summary = self.skills.catalog_summary() if self.skills is not None else ""
+        skills_block = f"{skills_summary}\n\n" if skills_summary else ""
         plan_prompt = (
-            f"{self._workspace_brief()}\n\n"
+            f"{ws_block}"
             f"{history_ctx}"
             f"{analysis_block}"
+            f"{skills_block}"
             f"{plan_mode_note}"
-            f"User request: {goal}\n\n"
-            "First analyze what the user is actually asking:\n"
-            "- If it is a greeting, general/conceptual question, or non-coding request that needs no workspace changes, "
-            "return a 1-item JSON array with role 'researcher' (or 'security'/'docs'/'debugger'/'devops' if specialized) "
-            "titled to answer the question directly, OR return ```json {\"mode\": \"direct\", \"answer\": \"...\"} ```.\n"
-            "- If it is a single focused task (e.g. explain code, audit security, debug error, write docs, run tests), "
-            "return a 1-item JSON array for the single best role.\n"
-            "- When the user asks to build, implement, fix, or refactor code, decompose into clear dependency-ordered "
-            "steps (e.g. inspect/research -> implement with engineer -> test/verify with tester or reviewer), up to 5 subtasks, "
-            "with specific descriptions and non-overlapping owned_paths.\n\n"
-            "Return JSON inside ```json ... ``` as either {\"mode\": \"direct\", \"answer\": \"...\"} or a JSON array of objects with keys: "
-            "id, role (researcher|analyzer|data|system|design|engineer|tester|reviewer|security|docs|devops|debugger), "
-            "title, description, dependencies (list of ids), owned_paths (list of relative paths)."
+            f"Request: {goal}\n\n"
+            "Return ONLY a ```json ... ``` block:\n"
+            '- Non-coding/general question: {"mode": "direct", "answer": "..."}\n'
+            "- Single focused task: 1-item JSON array with the best role.\n"
+            "- Multi-step build/fix/refactor: up to 5 dependency-ordered items with non-overlapping owned_paths.\n"
+            "Array item keys: id, role (researcher|analyzer|data|system|design|engineer|tester|reviewer|security|docs|devops|debugger), "
+            "title, description, dependencies (list), owned_paths (list)."
         )
         self._last_direct_answer: str | None = None
+        self._last_plan_usage: TokenUsage = TokenUsage()
         try:
             res = await planner.run(plan_prompt, on_activity=on_activity)
+            self._last_plan_usage = res.usage
             m = _JSON_BLOCK_RE.search(res.output)
             if m:
                 raw = json.loads(m.group(1))
@@ -400,6 +435,7 @@ class MultiAgentOrchestrator:
             )
         if not nodes and getattr(self, "_last_direct_answer", None):
             answer = self._last_direct_answer or ""
+            plan_usage = getattr(self, "_last_plan_usage", TokenUsage())
             self._last_direct_answer = None
             if self.store is not None:
                 await self.store.update_task(task_id, "done", answer)
@@ -408,6 +444,7 @@ class MultiAgentOrchestrator:
                 goal=goal,
                 success=True,
                 summary=answer,
+                total_usage=plan_usage,
             )
         graph = TaskGraph(nodes)
 
@@ -417,17 +454,14 @@ class MultiAgentOrchestrator:
 
         results: list[AgentResult] = []
         ws_brief = self._workspace_brief()
-        matched_skills = self.skills.match_for_goal(goal, limit=2) if self.skills is not None else []
-        skill_ctx = "\n\n".join(
-            f"[Installed Skill: {s.name}]\n{s.read_instructions(max_chars=1500)}"
+        matched_skills = self.skills.match_for_goal(goal, limit=3) if self.skills is not None else []
+        matched_ctx = "\n\n".join(
+            f"[Installed Skill: {s.name} ({s.path})]\n{s.read_instructions(max_chars=2500)}"
             for s in matched_skills
         )
-        history_ctx = ""
-        if self.history:
-            recent = self.history[-6:]
-            history_ctx = "[Recent Conversation]\n" + "\n".join(
-                f"{m.role}: {m.content[:400]}" for m in recent
-            )
+        skills_catalog = self.skills.catalog_summary() if self.skills is not None else ""
+        skill_ctx = "\n\n".join(p for p in (matched_ctx, skills_catalog) if p)
+        history_ctx = self._recent_history_block()
 
         async def _run_node(node: TaskNode, dep_outputs: dict[str, str]) -> str:
             if total_usage.total_tokens >= self.config.token_budget:
@@ -438,7 +472,7 @@ class MultiAgentOrchestrator:
             _emit_checklist()
             role = AgentRole(node.role)
             agent = self._build_agent(role)
-            dep_ctx = "\n\n".join(f"[{k} output]\n{v[:2500]}" for k, v in dep_outputs.items())
+            dep_ctx = "\n\n".join(f"[{k} output]\n{v[:1600]}" for k, v in dep_outputs.items())
             ownership_note = (
                 f"Owned paths: {', '.join(node.owned_paths)}" if node.owned_paths else ""
             )

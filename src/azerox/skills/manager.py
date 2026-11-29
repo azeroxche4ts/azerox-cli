@@ -81,6 +81,10 @@ class SkillManager:
         ]
         if self.workspace is not None:
             roots.append(("workspace", self.workspace / ".azerox" / "skills"))
+            for rel in ("skills", ".skills", ".claude/skills", ".agents/skills", ".gemini/skills", ".cursor/skills"):
+                cand = self.workspace / rel
+                if cand.is_dir():
+                    roots.append(("workspace", cand))
         return roots
 
     def list_skills(self) -> list[SkillInfo]:
@@ -236,3 +240,18 @@ class SkillManager:
                 scored.append((score, skill))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [s for _, s in scored[:limit]]
+
+    def catalog_summary(self, max_items: int = 25) -> str:
+        """Return a compact summary of enabled installed skills and their SKILL.md paths."""
+        enabled = [s for s in self.list_skills() if s.enabled]
+        if not enabled:
+            return ""
+        lines = ["[Installed Skills (automatically accessible via read_file)]"]
+        for s in enabled[:max_items]:
+            desc = " ".join(s.description.split())
+            if len(desc) > 100:
+                desc = desc[:97] + "..."
+            lines.append(f"- {s.name} ({s.source}): {desc or 'No description'} [path: {s.path}]")
+        if len(enabled) > max_items:
+            lines.append(f"... and {len(enabled) - max_items} more installed skill(s)")
+        return "\n".join(lines)

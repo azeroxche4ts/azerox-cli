@@ -58,7 +58,7 @@ def launch_usage_tokens_gui(
     try:
         root = tk.Tk()
     except tk.TclError as exc:  # pragma: no cover
-        raise RuntimeError("Cannot open GUI window (no display server). Use '/usage all' or '/tokens current' in terminal.") from exc
+        raise RuntimeError("Cannot open GUI window (no display server). Use '/usage all' in terminal.") from exc
 
     theme = UI_THEMES.get(config.theme, UI_THEMES["crimson"])
     accent = theme["primary"]
@@ -76,7 +76,7 @@ def launch_usage_tokens_gui(
     gold_fg = "#e9bf6c"
     danger_fg = "#ff8798"
 
-    root.title("AZEROX · Usage & Token Inspector")
+    root.title("AZEROX · USAGE & QUOTAS")
     root.configure(bg=bg)
     root.geometry("1060x780")
     root.minsize(840, 620)
@@ -155,7 +155,7 @@ def launch_usage_tokens_gui(
             tokens_frame.pack(fill=tk.BOTH, expand=True)
             _load_tokens()
 
-    for tkey, tlabel in (("usage", "/usage  Dashboard"), ("tokens", "/tokens  Inspector")):
+    for tkey, tlabel in (("usage", "Usage Dashboard"), ("tokens", "Token & Context")):
         b = tk.Button(
             nav_wrap,
             text=tlabel,

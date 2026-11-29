@@ -34,6 +34,15 @@ def test_fallback_plan_routes_by_question_type() -> None:
     build = _fallback_plan_for_goal("implement a rate limiter middleware", roles)
     assert [n.role for n in build] == ["researcher", "engineer", "reviewer"]
 
+    build_with_sec = _fallback_plan_for_goal(
+        "Build a fitness website.\nPhase 11: Security, accessibility, and error handling.",
+        roles,
+    )
+    assert [n.role for n in build_with_sec] == ["researcher", "engineer", "reviewer"]
+
+    built_html = _fallback_plan_for_goal("built a html file for your current working style preview", roles)
+    assert [n.role for n in built_html] == ["researcher", "engineer", "reviewer"]
+
 
 def test_conversational_prompt_bypasses_developer_pipeline(tmp_path: Path) -> None:
     calls: list[str] = []

@@ -46,17 +46,6 @@ def test_tokens_slash_commands(tmp_path: Path) -> None:
             ui=ui,
         )
         await app.initialize()
-        assert await app.handle_input("/tokens summary") is True
-        assert await app.handle_input("/tokens session") is True
-        assert await app.handle_input("/tokens budget 500000 12.5") is True
-        assert app.config.token_budget == 500_000
-        assert app.config.cost_budget_usd == 12.5
-        assert await app.handle_input("/tokens current") is True
-        assert await app.handle_input("/tokens prompt") is True
-        assert await app.handle_input("/tokens context") is True
-        assert await app.handle_input("/tokens estimate hello world") is True
-        assert await app.handle_input("/tokens compare hello world") is True
-        assert await app.handle_input("/tokens breakdown") is True
         assert await app.handle_input("/usage") is True
         assert await app.handle_input("/usage today") is True
         assert await app.handle_input("/usage providers") is True
@@ -68,7 +57,7 @@ def test_tokens_slash_commands(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_usage_and_tokens_gui_invoked(tmp_path: Path) -> None:
+def test_usage_gui_invoked(tmp_path: Path) -> None:
     from unittest.mock import patch
 
     async def _run() -> None:
@@ -82,10 +71,8 @@ def test_usage_and_tokens_gui_invoked(tmp_path: Path) -> None:
         await app.initialize()
         with patch("azerox.app.launch_usage_tokens_gui") as mocked:
             assert await app.handle_input("/usage gui") is True
-            assert await app.handle_input("/tokens gui") is True
-            assert mocked.call_count == 2
+            assert mocked.call_count == 1
             assert mocked.call_args_list[0].kwargs["initial_tab"] == "usage"
-            assert mocked.call_args_list[1].kwargs["initial_tab"] == "tokens"
 
     asyncio.run(_run())
 

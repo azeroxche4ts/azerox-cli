@@ -9,7 +9,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from azerox.config.models import AgentRole
-from azerox.providers.base import ChatMessage, ProviderError, TokenUsage, ToolDefinition
+from azerox.providers.base import (
+    ChatMessage,
+    ProviderAuthError,
+    ProviderError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+    TokenUsage,
+    ToolDefinition,
+)
 from azerox.routing.policies import RoutingRequest
 from azerox.routing.router import ModelRouter
 from azerox.tools.toolbox import Toolbox
@@ -33,6 +41,37 @@ class AgentResult:
 _JSON_TOOL_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 
 
+def _truncate_tool_output(text: str, limit: int = 2000) -> str:
+    """Keep head and tail of long tool output to preserve errors while bounding tokens."""
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.7)
+    tail = limit - head - 24
+    return f"{text[:head]}\n...[truncated {len(text) - limit} chars]...\n{text[-tail:]}"
+
+
+def _compact_history_messages(messages: list[ChatMessage], keep_recent_tools: int = 2) -> list[ChatMessage]:
+    """Compact older tool-result messages so multi-iteration prompts stay small and fast."""
+    tool_indices = [i for i, m in enumerate(messages) if m.role == "tool"]
+    if len(tool_indices) <= keep_recent_tools:
+        return messages
+    cutoff = tool_indices[-keep_recent_tools]
+    compacted: list[ChatMessage] = []
+    for i, msg in enumerate(messages):
+        if i < cutoff and msg.role == "tool" and len(msg.content) > 320:
+            compacted.append(
+                ChatMessage(
+                    role="tool",
+                    content=f"{msg.content[:280]}\n...[compacted]",
+                    tool_call_id=msg.tool_call_id,
+                    name=msg.name,
+                )
+            )
+        else:
+            compacted.append(msg)
+    return compacted
+
+
 class BaseAgent:
     """Autonomous specialized agent backed by a routed LLM and structured Toolbox."""
 
@@ -45,9 +84,9 @@ class BaseAgent:
         router: ModelRouter,
         toolbox: Toolbox,
         max_iterations: int = 8,
-        timeout_seconds: int = 120,
+        timeout_seconds: int = 600,
         temperature: float = 0.2,
-        max_tokens: int = 4096,
+        max_tokens: int = 2048,
     ) -> None:
         self.router = router
         self.toolbox = toolbox
@@ -78,7 +117,7 @@ class BaseAgent:
         total_usage = TokenUsage()
         tool_count = 0
 
-        per_call_timeout = min(45.0, max(0.2, self.timeout_seconds * 0.4))
+        per_call_timeout = min(120.0, max(0.2, self.timeout_seconds * 0.4))
         async def _loop() -> AgentResult:
             nonlocal tool_count, provider, model
             tried: set[tuple[str, str]] = set()
@@ -89,7 +128,7 @@ class BaseAgent:
                     try:
                         resp = await asyncio.wait_for(
                             provider.generate(
-                                messages,
+                                _compact_history_messages(messages),
                                 model,
                                 tools=tools,
                                 temperature=self.temperature,
@@ -101,22 +140,32 @@ class BaseAgent:
                     except Exception as exc:
                         if isinstance(exc, asyncio.CancelledError):
                             raise
+                        if isinstance(exc, asyncio.TimeoutError):
+                            exc = ProviderTimeoutError(
+                                provider.name,
+                                f"Request timed out after {int(per_call_timeout)}s",
+                            )
                         if (
                             self.router.config.default_provider.lower() != "auto"
                             and self.router.config.default_model.lower() != "auto"
                         ):
-                            raise
-                        nxt = self.router.next_fallback(
+                            raise exc
+                        nxt = await self.router.next_fallback_async(
                             self.role,
                             tried,
                             current_provider=provider.name,
                             current_model=model,
+                            skip_same_provider=isinstance(exc, (ProviderAuthError, ProviderUnavailableError)),
                         )
                         if nxt is None:
-                            raise
+                            raise exc
                         provider, model = nxt
                         if on_activity:
-                            on_activity(self.role.value.upper(), f"Attempt failed; switching to {provider.name}/{model}")
+                            err_note = str(exc).splitlines()[0][:80]
+                            on_activity(
+                                self.role.value.upper(),
+                                f"Attempt failed ({err_note}); switching to {provider.name}/{model}",
+                            )
                 total_usage.prompt_tokens += resp.usage.prompt_tokens
                 total_usage.completion_tokens += resp.usage.completion_tokens
                 total_usage.total_tokens += resp.usage.total_tokens
@@ -165,7 +214,12 @@ class BaseAgent:
                         else f"ERROR: {res.error}\nAdjust your approach or inspect the target before retrying."
                     )
                     messages.append(
-                        ChatMessage(role="tool", content=tool_text[:3000], tool_call_id=tc.id, name=tc.name)
+                        ChatMessage(
+                            role="tool",
+                            content=_truncate_tool_output(tool_text, limit=2000),
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                        )
                     )
 
             messages.append(
@@ -180,11 +234,11 @@ class BaseAgent:
             )
             try:
                 final_resp = await provider.generate(
-                    messages,
+                    _compact_history_messages(messages),
                     model,
                     tools=None,
                     temperature=self.temperature,
-                    max_tokens=self.max_tokens,
+                    max_tokens=min(self.max_tokens, 1024),
                 )
                 total_usage.prompt_tokens += final_resp.usage.prompt_tokens
                 total_usage.completion_tokens += final_resp.usage.completion_tokens
@@ -206,6 +260,16 @@ class BaseAgent:
 
         try:
             return await asyncio.wait_for(_loop(), timeout=self.timeout_seconds)
+        except ProviderTimeoutError as exc:
+            return AgentResult(
+                role=self.role.value,
+                success=False,
+                output=str(exc),
+                provider=provider.name,
+                model=model,
+                usage=total_usage,
+                tool_calls_count=tool_count,
+            )
         except asyncio.TimeoutError:
             return AgentResult(
                 role=self.role.value,

@@ -74,9 +74,9 @@ class AgentConfig(BaseModel):
     enabled: bool = True
     provider: str | None = None
     model: str | None = None
-    max_tokens: int = Field(default=4096, ge=256, le=200_000)
+    max_tokens: int = Field(default=2048, ge=256, le=200_000)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    timeout_seconds: int = Field(default=120, ge=10, le=1800)
+    timeout_seconds: int = Field(default=600, ge=10, le=3600)
 
 
 class ProviderConfig(BaseModel):
@@ -142,7 +142,7 @@ def _default_providers() -> dict[str, ProviderConfig]:
 class AzeroxConfig(BaseModel):
     """Root validated configuration for AZEROX (never stores raw API secrets)."""
 
-    config_version: int = 1
+    config_version: int = 3
     default_provider: str = "ollama"
     default_model: str = "qwen3:4b"
     fallback_provider: str | None = "ollama"

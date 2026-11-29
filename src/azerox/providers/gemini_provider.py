@@ -93,9 +93,28 @@ class GeminiProvider(BaseProvider):
         for msg in messages:
             if msg.role == "system":
                 sys_parts.append(msg.content)
+            elif msg.role == "assistant":
+                parts: list[dict[str, Any]] = []
+                if msg.content:
+                    parts.append({"text": msg.content})
+                for tc in msg.tool_calls:
+                    parts.append({"functionCall": {"name": tc.name, "args": tc.arguments}})
+                if not parts:
+                    parts.append({"text": " "})
+                contents.append({"role": "model", "parts": parts})
+            elif msg.role == "tool":
+                fn_part = {
+                    "functionResponse": {
+                        "name": msg.name or "tool",
+                        "response": {"result": msg.content},
+                    }
+                }
+                if contents and contents[-1]["role"] == "user" and all("functionResponse" in p for p in contents[-1]["parts"]):
+                    contents[-1]["parts"].append(fn_part)
+                else:
+                    contents.append({"role": "user", "parts": [fn_part]})
             else:
-                role = "model" if msg.role == "assistant" else "user"
-                contents.append({"role": role, "parts": [{"text": msg.content}]})
+                contents.append({"role": "user", "parts": [{"text": msg.content or " "}]})
 
         payload: dict[str, Any] = {
             "contents": contents,

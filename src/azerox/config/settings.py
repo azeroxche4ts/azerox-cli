@@ -28,8 +28,22 @@ def migrate_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
     """Migrate older config schemas forward cleanly."""
     data = dict(raw)
     version = int(data.get("config_version", 1))
-    if version < 1:
-        data["config_version"] = 1
+    if version < 3:
+        agents = data.get("agents")
+        if isinstance(agents, dict):
+            migrated_agents: dict[str, Any] = {}
+            for role, cfg in agents.items():
+                if isinstance(cfg, dict):
+                    updated = dict(cfg)
+                    if version < 2 and updated.get("timeout_seconds") == 120:
+                        updated["timeout_seconds"] = 600
+                    if updated.get("max_tokens") == 4096:
+                        updated["max_tokens"] = 2048
+                    migrated_agents[role] = updated
+                else:
+                    migrated_agents[role] = cfg
+            data["agents"] = migrated_agents
+        data["config_version"] = 3
     providers = data.get("providers")
     if isinstance(providers, dict) and "auto" in providers:
         cleaned = dict(providers)

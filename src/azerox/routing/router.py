@@ -31,12 +31,25 @@ _ROLE_PROVIDER_AFFINITY: dict[str, tuple[str, ...]] = {
 }
 
 
+_GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-2.0-flash",
+    "gemma-3-27b-it",
+)
+
+
 class ModelRouter:
     """Selects the best provider & model for an agent or task."""
 
     def __init__(self, config: AzeroxConfig, registry: ProviderRegistry) -> None:
         self.config = config
         self.registry = registry
+        self._discovered_models_cache: dict[str, list[str]] = {}
 
     def configured_cloud_providers(self) -> list[str]:
         """Return names of registered cloud providers that have API keys configured."""
@@ -159,10 +172,10 @@ class ModelRouter:
                 reason=f"auto-model:{primary_prov}" if primary_model == "auto" else "primary-config",
             )
 
-        # If specific provider lacks credentials, only fall back when auto is selected
+        # If specific provider lacks credentials, prefer any keyed cloud provider before local fallback
         keyed_cloud = self.configured_cloud_providers()
-        if primary_prov == "auto" and keyed_cloud:
-            alt_prov = keyed_cloud[0]
+        if keyed_cloud:
+            alt_prov = self._select_collaborative_provider(role_key, keyed_cloud)
             return RouteDecision(
                 provider_name=alt_prov,
                 model=self._default_model_for(alt_prov),
@@ -194,18 +207,39 @@ class ModelRouter:
         tried: set[tuple[str, str]],
         current_provider: str = "",
         current_model: str = "",
+        *,
+        skip_same_provider: bool = False,
+        max_models_per_provider: int = 12,
     ) -> tuple[BaseProvider, str] | None:
         """Return the next untried credentialed (provider, model) pair for failover."""
         role_key = role.value if hasattr(role, "value") else str(role)
         cur = current_provider.lower()
 
-        if cur == "gemini" and current_model != "gemini-2.5-flash" and ("gemini", "gemini-2.5-flash") not in tried:
-            prov_obj = self.registry.get("gemini")
-            if prov_obj is not None:
-                return prov_obj, "gemini-2.5-flash"
-
-        if self.config.default_provider.lower() != "auto":
+        if (
+            self.config.default_provider.lower() != "auto"
+            and self.config.default_model.lower() != "auto"
+        ):
             return None
+
+        if cur and not skip_same_provider:
+            cur_prov = self.registry.get(cur)
+            tried_on_cur = sum(1 for p, _ in tried if p == cur)
+            if (
+                cur_prov is not None
+                and self._provider_has_credentials(cur_prov)
+                and tried_on_cur < max_models_per_provider
+            ):
+                same_prov_candidates: list[str] = []
+                if cur == "gemini":
+                    for gm in _GEMINI_FALLBACK_MODELS:
+                        if gm not in same_prov_candidates:
+                            same_prov_candidates.append(gm)
+                for dm in self._discovered_models_cache.get(cur, ()):
+                    if dm not in same_prov_candidates:
+                        same_prov_candidates.append(dm)
+                for cand_model in same_prov_candidates:
+                    if cand_model != current_model and (cur, cand_model) not in tried:
+                        return cur_prov, cand_model
 
         preferred = list(_ROLE_PROVIDER_AFFINITY.get(role_key, ()))
         candidates: list[str] = []
@@ -225,13 +259,60 @@ class ModelRouter:
                 candidates.append(name)
 
         for alt_name in candidates:
+            if alt_name == cur:
+                continue
             alt_prov = self.registry.get(alt_name)
             if alt_prov is None:
                 continue
-            alt_model = self._default_model_for(alt_name)
-            if (alt_name, alt_model) not in tried:
-                return alt_prov, alt_model
+            tried_on_alt = sum(1 for p, _ in tried if p == alt_name)
+            if tried_on_alt >= max_models_per_provider:
+                continue
+            alt_models: list[str] = [self._default_model_for(alt_name)]
+            if alt_name == "gemini":
+                for gm in _GEMINI_FALLBACK_MODELS:
+                    if gm not in alt_models:
+                        alt_models.append(gm)
+            for dm in self._discovered_models_cache.get(alt_name, ()):
+                if dm not in alt_models:
+                    alt_models.append(dm)
+            for alt_model in alt_models:
+                if (alt_name, alt_model) not in tried:
+                    return alt_prov, alt_model
         return None
+
+    async def next_fallback_async(
+        self,
+        role: AgentRole | str,
+        tried: set[tuple[str, str]],
+        current_provider: str = "",
+        current_model: str = "",
+        *,
+        skip_same_provider: bool = False,
+        max_models_per_provider: int = 12,
+    ) -> tuple[BaseProvider, str] | None:
+        """Async failover that discovers live models on the current provider before switching away."""
+        if (
+            self.config.default_provider.lower() != "auto"
+            and self.config.default_model.lower() != "auto"
+        ):
+            return None
+        cur = current_provider.lower()
+        if cur and not skip_same_provider and cur not in self._discovered_models_cache:
+            prov_obj = self.registry.get(cur)
+            if prov_obj is not None and self._provider_has_credentials(prov_obj):
+                try:
+                    discovered = await prov_obj.list_models()
+                    self._discovered_models_cache[cur] = [m.id for m in discovered if m.id]
+                except Exception:
+                    self._discovered_models_cache[cur] = []
+        return self.next_fallback(
+            role,
+            tried,
+            current_provider=current_provider,
+            current_model=current_model,
+            skip_same_provider=skip_same_provider,
+            max_models_per_provider=max_models_per_provider,
+        )
 
     def get_provider_and_model(self, request: RoutingRequest | None = None) -> tuple[BaseProvider, str, RouteDecision]:
         decision = self.resolve(request)
@@ -241,10 +322,26 @@ class ModelRouter:
         return provider, decision.model, decision
 
     def _default_model_for(self, provider_name: str) -> str:
-        prov_cfg = self.config.providers.get(provider_name)
-        if prov_cfg and prov_cfg.default_model:
+        key = provider_name.strip().lower()
+        prov_cfg = self.config.providers.get(key)
+        if key == "freellmapi":
+            if prov_cfg and prov_cfg.default_model:
+                return prov_cfg.default_model
+            return "auto"
+        if prov_cfg and prov_cfg.default_model and prov_cfg.default_model.lower() != "auto":
             return prov_cfg.default_model
-        return self.config.default_model
+        from azerox.config.models import _default_providers
+        from azerox.config.secrets import CUSTOM_PROVIDER_PRESETS
+
+        builtin = _default_providers().get(key)
+        if builtin and builtin.default_model and builtin.default_model.lower() != "auto":
+            return builtin.default_model
+        preset = CUSTOM_PROVIDER_PRESETS.get(key)
+        if preset and preset.get("default_model"):
+            return preset["default_model"]
+        if self.config.default_model and self.config.default_model.lower() != "auto":
+            return self.config.default_model
+        return self.config.fallback_model or "qwen3:4b"
 
     @staticmethod
     def _provider_has_credentials(provider: BaseProvider) -> bool:

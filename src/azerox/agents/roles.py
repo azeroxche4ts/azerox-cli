@@ -7,12 +7,10 @@ from azerox.config.models import AgentRole
 
 
 _CORE_DISCIPLINE = (
-    "\n\nOperating discipline:\n"
-    "1. Locate before reading: use list_files or search_code to find exact files, functions, and call sites first.\n"
-    "2. Read before editing: always read_file on the target region before calling edit_file or write_file.\n"
-    "3. Reason step-by-step: trace data flow, types, imports, and edge cases before making changes.\n"
-    "4. Verify after editing: run tests, linters, or commands via run_command after changes; if a check fails, read the error, fix the root cause, and re-run.\n"
-    "5. Be strictly truthful: only cite file paths, symbol names, behaviors, and test/command results you directly observed in tool outputs."
+    "\n\nRules:\n"
+    "1. Locate files/symbols first (list_files/search_code), then read_file only the needed range.\n"
+    "2. Make minimal, focused edits; verify with run_command after changes and fix any failures.\n"
+    "3. Cite only directly observed paths, symbols, and outputs. Be concise and direct."
 )
 
 
@@ -20,10 +18,8 @@ class PlannerAgent(BaseAgent):
     role = AgentRole.PLANNER
     allow_tools = False
     system_prompt = (
-        "You are the AZEROX Planner Agent. Inspect the user's goal, conversation history, and workspace "
-        "using tools when needed, then produce a concrete, dependency-aware execution plan with clear "
-        "milestones, acceptance criteria, and non-overlapping file ownership."
-        + _CORE_DISCIPLINE
+        "You are the AZEROX Planner Agent. Produce a concise, dependency-aware JSON plan "
+        "with non-overlapping file ownership, or a direct answer when no workspace actions are needed."
     )
 
 

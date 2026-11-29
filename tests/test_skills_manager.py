@@ -115,3 +115,23 @@ def test_skills_install_local_via_slash_command(tmp_path: Path) -> None:
         assert app.skills.get_skill("unslop") is not None
 
     asyncio.run(_run())
+
+
+def test_skill_manager_auto_discovers_workspace_skill_dirs_and_catalog(tmp_path: Path) -> None:
+    _create_skill(tmp_path / ".claude" / "skills", "claude-helper", "claude-helper", "Claude workspace skill")
+    _create_skill(tmp_path / "skills", "local-dev", "local-dev", "Local workspace dev skill")
+
+    cfg = AzeroxConfig()
+    mgr = SkillManager(cfg, workspace=tmp_path, config_dir=tmp_path / "cfg")
+    names = {s.name for s in mgr.list_skills()}
+    assert {"claude-helper", "local-dev"}.issubset(names)
+
+    summary = mgr.catalog_summary()
+    assert "claude-helper" in summary
+    assert "local-dev" in summary
+    assert "SKILL.md" in summary
+
+    mgr.set_enabled("claude-helper", False)
+    summary_after = mgr.catalog_summary()
+    assert "claude-helper" not in summary_after
+    assert "local-dev" in summary_after

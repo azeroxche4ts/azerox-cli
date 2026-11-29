@@ -403,3 +403,63 @@ def test_cli_help_and_version() -> None:
     res = runner.invoke(cli_main, ["--help"])
     assert res.exit_code == 0
     assert "AZEROX" in res.output
+
+
+def test_agent_timeout_default_and_v1_migration(tmp_path: Path) -> None:
+    from azerox.agents.base import _compact_history_messages, _truncate_tool_output
+    from azerox.config.models import AgentConfig, AzeroxConfig
+    from azerox.config.settings import load_config
+    from azerox.providers.base import ChatMessage
+
+    assert AgentConfig().timeout_seconds == 600
+    assert AgentConfig().max_tokens == 2048
+    assert AzeroxConfig().agents["engineer"].timeout_seconds == 600
+    assert AzeroxConfig().agents["engineer"].max_tokens == 2048
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.yaml").write_text(
+        "config_version: 1\n"
+        "agents:\n"
+        "  engineer:\n"
+        "    timeout_seconds: 120\n"
+        "    max_tokens: 4096\n"
+        "  planner:\n"
+        "    timeout_seconds: 240\n"
+        "    max_tokens: 8192\n",
+        encoding="utf-8",
+    )
+    migrated = load_config(config_dir=cfg_dir)
+    assert migrated.config_version == 3
+    assert migrated.agents["engineer"].timeout_seconds == 600
+    assert migrated.agents["engineer"].max_tokens == 2048
+    assert migrated.agents["planner"].timeout_seconds == 240
+    assert migrated.agents["planner"].max_tokens == 8192
+
+    (cfg_dir / "config.yaml").write_text(
+        "config_version: 3\n"
+        "agents:\n"
+        "  engineer:\n"
+        "    timeout_seconds: 120\n"
+        "    max_tokens: 4096\n",
+        encoding="utf-8",
+    )
+    explicit = load_config(config_dir=cfg_dir)
+    assert explicit.agents["engineer"].timeout_seconds == 120
+    assert explicit.agents["engineer"].max_tokens == 4096
+
+    truncated = _truncate_tool_output("HEAD-" + ("x" * 2500) + "-TAIL", limit=2000)
+    assert len(truncated) <= 2020
+    assert truncated.startswith("HEAD-")
+    assert truncated.endswith("-TAIL")
+
+    msgs = [
+        ChatMessage(role="user", content="task"),
+        ChatMessage(role="tool", content="A" * 500, tool_call_id="1", name="read_file"),
+        ChatMessage(role="tool", content="B" * 500, tool_call_id="2", name="read_file"),
+        ChatMessage(role="tool", content="C" * 500, tool_call_id="3", name="read_file"),
+    ]
+    compacted = _compact_history_messages(msgs, keep_recent_tools=2)
+    assert compacted[1].content.endswith("...[compacted]")
+    assert len(compacted[2].content) == 500
+    assert len(compacted[3].content) == 500
