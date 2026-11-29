@@ -6,6 +6,8 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+import uuid
 
 from azerox.agents.base import ActivityCallback, AgentResult, BaseAgent
 from azerox.agents.pipeline import MultiStagePipeline
@@ -15,6 +17,7 @@ from azerox.providers.base import (
     ChatMessage,
     ProviderAuthError,
     ProviderError,
+    ProviderResponse,
     ProviderUnavailableError,
     TokenUsage,
 )
@@ -150,6 +153,28 @@ class MultiAgentOrchestrator:
         self.store = store
         self.skills = skills
         self.history: list[ChatMessage] = []
+        self._subagents: dict[str, tuple[AgentRole, BaseAgent]] = {}
+        self.toolbox.subagent_invoker = self._invoke_subagent_tool
+        self.toolbox.message_router = self._route_subagent_message
+
+    async def _invoke_subagent_tool(self, role_name: str, prompt: str) -> tuple[str, str]:
+        try:
+            role = AgentRole(role_name)
+        except ValueError:
+            role = AgentRole.RESEARCHER
+        agent = self._build_agent(role)
+        sub_id = f"sub_{uuid.uuid4().hex[:8]}"
+        self._subagents[sub_id] = (role, agent)
+        res = await agent.run(prompt, context=self._workspace_brief())
+        return sub_id, res.output
+
+    async def _route_subagent_message(self, recipient: str, message: str) -> str:
+        entry = self._subagents.get(recipient)
+        if entry is None:
+            return f"Message recorded for {recipient} (no active subagent instance with that ID)."
+        _, agent = entry
+        res = await agent.run(message, context=self._workspace_brief())
+        return res.output
 
     def clear_history(self) -> None:
         self.history.clear()
@@ -197,6 +222,7 @@ class MultiAgentOrchestrator:
         task_id: str,
         session_id: str,
         on_activity: ActivityCallback | None = None,
+        on_stream: Callable[[str], None] | None = None,
     ) -> OrchestrationReport:
         """Handle conversational or direct general questions without a dev pipeline."""
         provider, model, _ = self.router.get_provider_and_model(
@@ -229,7 +255,23 @@ class MultiAgentOrchestrator:
             while True:
                 tried.add((provider.name, model))
                 try:
-                    resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
+                    if on_stream is not None:
+                        parts: list[str] = []
+                        stream_usage = TokenUsage()
+                        async for ev in provider.stream(messages, model, temperature=0.4, max_tokens=2048):
+                            if ev.delta_text:
+                                parts.append(ev.delta_text)
+                                on_stream(ev.delta_text)
+                            if ev.usage is not None:
+                                stream_usage = ev.usage
+                        resp = ProviderResponse(
+                            content="".join(parts),
+                            model=model,
+                            provider=provider.name,
+                            usage=stream_usage,
+                        )
+                    else:
+                        resp = await provider.generate(messages, model, temperature=0.4, max_tokens=2048)
                     break
                 except Exception as exc:
                     if (
@@ -383,6 +425,35 @@ class MultiAgentOrchestrator:
         }
         return _fallback_plan_for_goal(goal, enabled_roles)
 
+    async def answer_btw(
+        self,
+        question: str,
+        *,
+        parent_brain_dir: Path | None = None,
+    ) -> str:
+        """Answer a /btw side-question with read-only access to parent brain/ without mutating history."""
+        provider, model, _ = self.router.get_provider_and_model(
+            RoutingRequest(role=AgentRole.PLANNER, require_tools=False)
+        )
+        parent_notes: list[str] = []
+        if parent_brain_dir is not None and parent_brain_dir.is_dir():
+            arts = sorted(parent_brain_dir.glob("*.md"))[:5]
+            for art in arts:
+                parent_notes.append(f"[Parent artifact: {art.name}]\n{art.read_text(encoding='utf-8', errors='replace')[:800]}")
+        sys_txt = (
+            "You are Azerox CLI answering an isolated /btw side question. "
+            "Answer concisely and do not modify workspace files."
+        )
+        if parent_notes:
+            sys_txt += "\n\n" + "\n\n".join(parent_notes)
+        messages = [
+            ChatMessage(role="system", content=sys_txt),
+            *self.history[-6:],
+            ChatMessage(role="user", content=question),
+        ]
+        resp = await provider.generate(messages, model, temperature=0.3, max_tokens=1024)
+        return resp.content
+
     async def execute_goal(
         self,
         goal: str,
@@ -390,6 +461,7 @@ class MultiAgentOrchestrator:
         session_id: str = "default",
         on_activity: ActivityCallback | None = None,
         on_checklist: ChecklistCallback | None = None,
+        on_stream: Callable[[str], None] | None = None,
     ) -> OrchestrationReport:
         """Analyze request, then answer directly or run a tailored multi-agent workflow."""
         task_id = f"task_{session_id}"
@@ -403,6 +475,7 @@ class MultiAgentOrchestrator:
                 task_id=task_id,
                 session_id=session_id,
                 on_activity=on_activity,
+                on_stream=on_stream,
             )
 
         # Stages 1-4: Input -> Understanding -> Prompt Optimization -> Intent & Risk Classification -> Initial Analysis

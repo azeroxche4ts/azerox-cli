@@ -13,9 +13,11 @@ from azerox.providers.base import (
     ChatMessage,
     ProviderAuthError,
     ProviderError,
+    ProviderResponse,
     ProviderTimeoutError,
     ProviderUnavailableError,
     TokenUsage,
+    ToolCall,
     ToolDefinition,
 )
 from azerox.routing.policies import RoutingRequest
@@ -126,16 +128,48 @@ class BaseAgent:
                 while True:
                     tried.add((provider.name, model))
                     try:
-                        resp = await asyncio.wait_for(
-                            provider.generate(
-                                _compact_history_messages(messages),
-                                model,
-                                tools=tools,
-                                temperature=self.temperature,
-                                max_tokens=self.max_tokens,
-                            ),
-                            timeout=per_call_timeout,
-                        )
+                        compact_msgs = _compact_history_messages(messages)
+                        if on_stream is not None and not tools:
+                            text_parts: list[str] = []
+                            stream_calls: list[ToolCall] = []
+                            stream_usage = TokenUsage()
+
+                            async def _consume_stream() -> ProviderResponse:
+                                nonlocal stream_usage
+                                async for ev in provider.stream(
+                                    compact_msgs,
+                                    model,
+                                    tools=tools,
+                                    temperature=self.temperature,
+                                    max_tokens=self.max_tokens,
+                                ):
+                                    if ev.delta_text:
+                                        text_parts.append(ev.delta_text)
+                                        on_stream(ev.delta_text)
+                                    if ev.tool_calls:
+                                        stream_calls.extend(ev.tool_calls)
+                                    if ev.usage is not None:
+                                        stream_usage = ev.usage
+                                return ProviderResponse(
+                                    content="".join(text_parts),
+                                    model=model,
+                                    provider=provider.name,
+                                    tool_calls=stream_calls,
+                                    usage=stream_usage,
+                                )
+
+                            resp = await asyncio.wait_for(_consume_stream(), timeout=per_call_timeout)
+                        else:
+                            resp = await asyncio.wait_for(
+                                provider.generate(
+                                    compact_msgs,
+                                    model,
+                                    tools=tools,
+                                    temperature=self.temperature,
+                                    max_tokens=self.max_tokens,
+                                ),
+                                timeout=per_call_timeout,
+                            )
                         break
                     except Exception as exc:
                         if isinstance(exc, asyncio.CancelledError):

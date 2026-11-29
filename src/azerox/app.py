@@ -83,6 +83,9 @@ SLASH_COMMANDS: dict[str, str] = {
     "/cost": "Show token usage and estimated USD cost",
     "/usage": "AI Usage & Cost Dashboard (/usage [today|week|month|all|providers|models|agents|costs|limits|history|export|reset])",
     "/brain": "Inspect per-conversation brain/ storage (artifacts, scratch, uploads, logs)",
+    "/btw": "Ask an isolated side-question (/btw <question>) with read-only parent brain access",
+    "/attach": "Attach a file or image into .user_uploaded/ for the next prompt (/attach <path>)",
+    "/browser": "Run a headless Playwright browser check (/browser <url>)",
     "/history": "Show recent AZEROX sessions",
     "/resume": "Resume a previous session (/resume <session_id>)",
     "/undo": "Revert the most recent recorded file edit",
@@ -160,6 +163,8 @@ class AzeroxApp:
         )
         self.session_id: str = "default"
         self.brain = ConversationBrain(self.data_dir, self.session_id)
+        self.toolbox.brain = self.brain
+        self._pending_attachments: list[Path] = []
         self._task_queue: asyncio.Queue[str] | None = None
         self._current_run_task: asyncio.Task[None] | None = None
         self._active_tasks: set[asyncio.Task[object]] = set()
@@ -176,6 +181,17 @@ class AzeroxApp:
     def _sync_brain(self) -> None:
         self.brain = ConversationBrain(self.data_dir, self.session_id)
         self.brain.ensure_layout()
+        self.toolbox.brain = self.brain
+
+    async def _ask_user_question(self, question: str, options: list[str]) -> str:
+        if self.ui.is_interactive:
+            selected = await self.ui.select_option(
+                question,
+                [(opt, opt, "") for opt in options],
+            )
+            if selected is not None:
+                return selected
+        return options[0]
 
     async def initialize(self) -> None:
         await self.store.initialize()
@@ -186,6 +202,9 @@ class AzeroxApp:
             self.config.default_model,
         )
         self._sync_brain()
+        self.toolbox.question_handler = self._ask_user_question
+        if self.config.mcp_servers:
+            await self.toolbox.mcp_manager.connect_all(self.config.mcp_servers)
 
     def _refresh_gateway(self) -> None:
         self.registry = build_registry(self.config, self.vault, transport=self.transport)
@@ -320,6 +339,26 @@ class AzeroxApp:
                 self.ui.print_step_checklist(changed)
 
         patches_before = len(self.patches.history)
+        self.toolbox.turn_artifacts.clear()
+        if self._pending_attachments:
+            att_notes: list[str] = []
+            for apath in self._pending_attachments:
+                if apath.suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+                    att_notes.append(f"[Attached image in .user_uploaded/: {apath}]")
+                else:
+                    preview = apath.read_text(encoding="utf-8", errors="replace")[:2000]
+                    att_notes.append(f"[Attached file: {apath}]\n{preview}")
+            prompt = "\n\n".join(att_notes) + f"\n\n{prompt}"
+            self._pending_attachments.clear()
+
+        stream_buf: list[str] = []
+
+        def _on_stream(delta: str) -> None:
+            stream_buf.append(delta)
+            if self.ui.is_interactive and delta:
+                monitor.add_event("stream", "".join(stream_buf)[-72:])
+                _refresh_live()
+
         loop = asyncio.get_running_loop()
         active_task = asyncio.create_task(
             self.orchestrator.execute_goal(
@@ -327,6 +366,7 @@ class AzeroxApp:
                 session_id=self.session_id,
                 on_activity=_on_activity,
                 on_checklist=_on_checklist,
+                on_stream=_on_stream,
             )
         )
         self._active_tasks.add(active_task)
@@ -402,12 +442,34 @@ class AzeroxApp:
             f"${report.total_usage.cost_usd:.4f} • {report.task_id}[/]"
         )
 
+        # Surface UserFacing artifacts and handle RequestFeedback ("Proceed")
+        needs_proceed = False
+        for art_path, art_meta in self.toolbox.turn_artifacts:
+            if art_meta.user_facing:
+                self.ui.print_info(f"Artifact: {art_path} — {art_meta.summary}")
+            if art_meta.request_feedback:
+                needs_proceed = True
+        if needs_proceed and self.ui.is_interactive:
+            decision = await self.ui.select_option(
+                "Executable plan artifact ready — Proceed?",
+                [
+                    ("proceed", "Proceed", "Execute the approved plan now"),
+                    ("revise", "Revise", "Keep plan for manual edits"),
+                    ("dismiss", "Dismiss", "Continue without executing"),
+                ],
+            )
+            if decision == "proceed":
+                await self.run_prompt("Proceed with the approved plan.")
+
     async def _handle_slash(self, line: str) -> bool:
         parts = line.split()
         cmd = parts[0].lower()
         args = parts[1:]
 
         if cmd == "/exit":
+            await self.toolbox.background_tasks.shutdown()
+            await self.toolbox.scheduler.shutdown()
+            await self.toolbox.mcp_manager.close_all()
             self.ui.print_info("Goodbye.")
             return False
 
@@ -879,6 +941,52 @@ class AzeroxApp:
                 ["Transcript", str(self.brain.transcript_path)],
             ]
             self.ui.print_table(f"Conversation Brain ({self.session_id})", ["Section", "Details"], rows)
+            return True
+
+        if cmd == "/btw":
+            question = " ".join(args).strip()
+            if not question:
+                self.ui.print_error("Usage: /btw <side question>")
+                return True
+            import uuid
+
+            child_id = f"{self.session_id}_btw_{uuid.uuid4().hex[:6]}"
+            child_brain = self.brain.for_child_conversation(child_id)
+            answer = await self.orchestrator.answer_btw(question, parent_brain_dir=child_brain.parent_brain_dir)
+            child_brain.append_transcript("user", question)
+            child_brain.append_transcript("assistant", answer)
+            self.ui.print_markdown(f"Azerox CLI (/btw • {child_id})", answer)
+            return True
+
+        if cmd == "/attach":
+            if not args:
+                self.ui.print_error("Usage: /attach <file_or_image_path>")
+                return True
+            raw_path = " ".join(args).strip()
+            try:
+                saved = self.brain.save_user_upload(raw_path)
+            except FileNotFoundError as exc:
+                self.ui.print_error(str(exc))
+                return True
+            self._pending_attachments.append(saved)
+            self.ui.print_info(f"Attached '{saved.name}' into {saved} for your next prompt.")
+            return True
+
+        if cmd == "/browser":
+            if not args:
+                self.ui.print_error("Usage: /browser <url> [open|text|screenshot]")
+                return True
+            url = args[0]
+            action = args[1] if len(args) >= 2 else "open"
+            res = await self.toolbox.execute(
+                "browser_action",
+                {"action": action, "url": url},
+                agent_name="user",
+            )
+            if res.ok:
+                self.ui.print_info(res.output)
+            else:
+                self.ui.print_error(res.error)
             return True
 
         if cmd == "/undo":

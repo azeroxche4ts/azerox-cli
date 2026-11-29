@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import ipaddress
 from pathlib import Path
@@ -20,7 +21,11 @@ from azerox.providers.base import ToolDefinition
 from azerox.security.audit import AuditLogger
 from azerox.security.permissions import RiskLevel, classify_command_risk
 from azerox.security.scanner_sec import SecurityScanner
+from azerox.tasks.brain import ArtifactMetadata, ConversationBrain
 from azerox.tools.approvals import ApprovalManager, ApprovalRequest
+from azerox.tools.background import BackgroundTaskManager, ScheduleManager
+from azerox.tools.browser import run_browser_action
+from azerox.tools.mcp_client import MCPClientManager
 from azerox.tools.shell import run_command_async
 from azerox.workspace.patches import PatchManager, WorkspaceBoundaryError, resolve_workspace_path
 from azerox.workspace.scanner import WorkspaceScanner
@@ -48,6 +53,10 @@ class Toolbox:
         audit: AuditLogger | None = None,
         command_timeout: int = 120,
         max_output_bytes: int = 65536,
+        brain: ConversationBrain | None = None,
+        background_tasks: BackgroundTaskManager | None = None,
+        scheduler: ScheduleManager | None = None,
+        mcp_manager: MCPClientManager | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.approvals = approvals
@@ -56,10 +65,18 @@ class Toolbox:
         self.audit = audit
         self.command_timeout = command_timeout
         self.max_output_bytes = max_output_bytes
+        self.brain = brain
+        self.background_tasks = background_tasks or BackgroundTaskManager()
+        self.scheduler = scheduler or ScheduleManager()
+        self.mcp_manager = mcp_manager or MCPClientManager()
+        self.subagent_invoker: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None
+        self.message_router: Callable[[str, str], Awaitable[str]] | None = None
+        self.question_handler: Callable[[str, list[str]], Awaitable[str]] | None = None
+        self.schedule_wakeup: Callable[[str], Awaitable[None] | None] | None = None
+        self.turn_artifacts: list[tuple[Path, ArtifactMetadata]] = []
 
-    @staticmethod
-    def definitions() -> list[ToolDefinition]:
-        return [
+    def definitions(self) -> list[ToolDefinition]:
+        base = [
             ToolDefinition(
                 name="list_files",
                 description="List non-ignored files in the workspace.",
@@ -111,10 +128,15 @@ class Toolbox:
             ),
             ToolDefinition(
                 name="run_command",
-                description="Run a bounded shell command in the workspace.",
+                description="Run a bounded shell command in the workspace (set background=true or is_daemon=true for long-running tasks).",
                 parameters={
                     "type": "object",
-                    "properties": {"command": {"type": "string"}},
+                    "properties": {
+                        "command": {"type": "string"},
+                        "background": {"type": "boolean"},
+                        "is_daemon": {"type": "boolean"},
+                        "wait_ms": {"type": "integer"},
+                    },
                     "required": ["command"],
                 },
             ),
@@ -173,7 +195,137 @@ class Toolbox:
                     "required": ["query"],
                 },
             ),
+            ToolDefinition(
+                name="write_artifact",
+                description="Write a structured markdown artifact into brain/<session_id>/ with metadata.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "filename": {"type": "string"},
+                        "content": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "user_facing": {"type": "boolean"},
+                        "request_feedback": {"type": "boolean"},
+                    },
+                    "required": ["filename", "content", "summary"],
+                },
+            ),
+            ToolDefinition(
+                name="read_artifact",
+                description="Read a markdown artifact from brain/<session_id>/.",
+                parameters={
+                    "type": "object",
+                    "properties": {"filename": {"type": "string"}},
+                    "required": ["filename"],
+                },
+            ),
+            ToolDefinition(
+                name="scratch_write",
+                description="Write a temporary script or intermediate file into brain/<session_id>/scratch/.",
+                parameters={
+                    "type": "object",
+                    "properties": {"filename": {"type": "string"}, "content": {"type": "string"}},
+                    "required": ["filename", "content"],
+                },
+            ),
+            ToolDefinition(
+                name="scratch_read",
+                description="Read a file from brain/<session_id>/scratch/.",
+                parameters={
+                    "type": "object",
+                    "properties": {"filename": {"type": "string"}},
+                    "required": ["filename"],
+                },
+            ),
+            ToolDefinition(
+                name="invoke_subagent",
+                description="Launch a specialized subagent (e.g. researcher, engineer, tester, reviewer) for a focused subtask.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "role": {"type": "string"},
+                        "prompt": {"type": "string"},
+                    },
+                    "required": ["role", "prompt"],
+                },
+            ),
+            ToolDefinition(
+                name="send_message",
+                description="Send a message to an active subagent by ID and record it in brain/messages.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "recipient": {"type": "string"},
+                        "message": {"type": "string"},
+                    },
+                    "required": ["recipient", "message"],
+                },
+            ),
+            ToolDefinition(
+                name="manage_task",
+                description="Manage background shell tasks and schedules (list, status, send_input, kill).",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "status", "send_input", "kill"]},
+                        "task_id": {"type": "string"},
+                        "input": {"type": "string"},
+                    },
+                    "required": ["action"],
+                },
+            ),
+            ToolDefinition(
+                name="schedule",
+                description="Schedule a one-shot timer (duration_seconds) or recurring interval (interval_seconds).",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string"},
+                        "duration_seconds": {"type": "number"},
+                        "interval_seconds": {"type": "number"},
+                        "max_iterations": {"type": "integer"},
+                    },
+                    "required": ["prompt"],
+                },
+            ),
+            ToolDefinition(
+                name="ask_question",
+                description="Ask the user a structured multiple-choice question when clarification is needed.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "options": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["question", "options"],
+                },
+            ),
+            ToolDefinition(
+                name="browser_action",
+                description="Run a headless Playwright browser action (open, text, click, fill, screenshot).",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["open", "text", "click", "fill", "screenshot"]},
+                        "url": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "text": {"type": "string"},
+                        "screenshot_name": {"type": "string"},
+                    },
+                    "required": ["action", "url"],
+                },
+            ),
         ]
+        if self.mcp_manager and self.mcp_manager.tools_by_name:
+            for spec in self.mcp_manager.tools_by_name.values():
+                base.append(
+                    ToolDefinition(
+                        name=spec.qualified_name,
+                        description=spec.description,
+                        parameters=spec.parameters,
+                    )
+                )
+        return base
 
     async def execute(self, name: str, args: dict[str, Any], agent_name: str = "system") -> ToolResult:
         try:
@@ -254,6 +406,29 @@ class Toolbox:
             )
             if not ok:
                 return ToolResult(ok=False, output="", error=gate_msg)
+            is_daemon = bool(args.get("is_daemon", False))
+            want_bg = bool(args.get("background", False)) or is_daemon or ("wait_ms" in args)
+            if want_bg:
+                wait_ms = int(args.get("wait_ms", 500 if is_daemon else 5000))
+                log_dir = self.brain.tasks_dir if self.brain is not None else None
+                bt, completed = await self.background_tasks.start_command(
+                    cmd,
+                    self.workspace,
+                    wait_ms=wait_ms,
+                    is_daemon=is_daemon,
+                    log_dir=log_dir,
+                )
+                if completed:
+                    return ToolResult(
+                        ok=bt.exit_code == 0,
+                        output=f"exit={bt.exit_code}\n{bt.output_text()}".strip(),
+                        data={"task_id": bt.task_id, "status": bt.status},
+                    )
+                return ToolResult(
+                    ok=True,
+                    output=f"Started background task {bt.task_id} (status={bt.status}, log={bt.log_path or 'memory'})",
+                    data={"task_id": bt.task_id, "status": bt.status},
+                )
             use_shell = any(op in cmd for op in ("|", "&&", "||", ";", ">", "<"))
             res = await run_command_async(
                 cmd,
@@ -359,5 +534,142 @@ class Toolbox:
             if not results:
                 return ToolResult(ok=True, output=f"No instant results for '{query}'.")
             return ToolResult(ok=True, output="\n".join(results[:limit]))
+
+        if name == "write_artifact":
+            if self.brain is None:
+                return ToolResult(ok=False, output="", error="Conversation brain is not initialized.")
+            meta = ArtifactMetadata(
+                summary=str(args.get("summary", "")).strip() or "Artifact",
+                user_facing=bool(args.get("user_facing", True)),
+                request_feedback=bool(args.get("request_feedback", False)),
+            )
+            path = self.brain.write_artifact(str(args["filename"]), str(args["content"]), metadata=meta)
+            self.turn_artifacts.append((path, meta))
+            return ToolResult(
+                ok=True,
+                output=f"Wrote artifact {path}",
+                data={"path": str(path), "user_facing": meta.user_facing, "request_feedback": meta.request_feedback},
+            )
+
+        if name == "read_artifact":
+            if self.brain is None:
+                return ToolResult(ok=False, output="", error="Conversation brain is not initialized.")
+            fname = str(args["filename"]).strip()
+            if not fname.endswith(".md"):
+                fname = f"{fname}.md"
+            target = self.brain.root / Path(fname).name
+            if not target.is_file():
+                return ToolResult(ok=False, output="", error=f"Artifact not found: {fname}")
+            return ToolResult(ok=True, output=target.read_text(encoding="utf-8", errors="replace"))
+
+        if name == "scratch_write":
+            if self.brain is None:
+                return ToolResult(ok=False, output="", error="Conversation brain is not initialized.")
+            target = self.brain.scratch_path(str(args["filename"]))
+            target.write_text(str(args["content"]), encoding="utf-8")
+            return ToolResult(ok=True, output=f"Wrote scratch file {target}", data={"path": str(target)})
+
+        if name == "scratch_read":
+            if self.brain is None:
+                return ToolResult(ok=False, output="", error="Conversation brain is not initialized.")
+            target = self.brain.scratch_path(str(args["filename"]))
+            if not target.is_file():
+                return ToolResult(ok=False, output="", error=f"Scratch file not found: {target.name}")
+            return ToolResult(ok=True, output=target.read_text(encoding="utf-8", errors="replace"))
+
+        if name == "invoke_subagent":
+            if self.subagent_invoker is None:
+                return ToolResult(ok=False, output="", error="Subagent invoker is not wired.")
+            role_name = str(args["role"]).strip().lower()
+            prompt_txt = str(args["prompt"]).strip()
+            sub_id, output = await self.subagent_invoker(role_name, prompt_txt)
+            if self.brain is not None:
+                self.brain.record_message(agent_name, sub_id, prompt_txt)
+                self.brain.record_message(sub_id, agent_name, output[:500])
+            return ToolResult(ok=True, output=f"[subagent {sub_id} ({role_name})]\n{output}", data={"subagent_id": sub_id})
+
+        if name == "send_message":
+            recipient = str(args["recipient"]).strip()
+            msg = str(args["message"]).strip()
+            if self.brain is not None:
+                self.brain.record_message(agent_name, recipient, msg)
+            if self.message_router is not None:
+                reply = await self.message_router(recipient, msg)
+                return ToolResult(ok=True, output=reply)
+            return ToolResult(ok=True, output=f"Message recorded for {recipient}.")
+
+        if name == "manage_task":
+            act = str(args["action"]).strip().lower()
+            tid = str(args.get("task_id", "")).strip()
+            if act == "list":
+                tasks = self.background_tasks.list_tasks()
+                jobs = self.scheduler.list_jobs()
+                lines = [f"{t['task_id']}: {t['status']} ({t['command']})" for t in tasks]
+                lines.extend(f"{j['job_id']}: {j['status']} (every {j['interval_seconds']}s)" for j in jobs)
+                return ToolResult(ok=True, output="\n".join(lines) or "No active background tasks or schedules.")
+            if act == "status":
+                bt = self.background_tasks.get_task(tid)
+                if bt is None:
+                    return ToolResult(ok=False, output="", error=f"Unknown task_id: {tid}")
+                return ToolResult(
+                    ok=True,
+                    output=f"status={bt.status} exit={bt.exit_code}\n{bt.output_text()}".strip(),
+                    data={"status": bt.status, "exit_code": bt.exit_code},
+                )
+            if act == "send_input":
+                ok_send = await self.background_tasks.send_input(tid, str(args.get("input", "")))
+                return ToolResult(ok=ok_send, output="Input delivered." if ok_send else "", error="" if ok_send else f"Cannot send input to {tid}")
+            if act == "kill":
+                if tid.startswith("sched-"):
+                    ok_kill = await self.scheduler.cancel_job(tid)
+                else:
+                    ok_kill = await self.background_tasks.kill_task(tid)
+                return ToolResult(ok=ok_kill, output=f"Cancelled {tid}." if ok_kill else "", error="" if ok_kill else f"Unknown task_id: {tid}")
+            return ToolResult(ok=False, output="", error=f"Unsupported manage_task action: {act}")
+
+        if name == "schedule":
+            prompt_txt = str(args["prompt"]).strip()
+            if "interval_seconds" in args and args["interval_seconds"] is not None:
+                max_it = int(args["max_iterations"]) if args.get("max_iterations") is not None else None
+                job = self.scheduler.schedule_recurring(
+                    float(args["interval_seconds"]),
+                    prompt_txt,
+                    max_iterations=max_it,
+                    on_fire=self.schedule_wakeup,
+                )
+                return ToolResult(ok=True, output=f"Scheduled recurring job {job.job_id} every {job.interval_seconds}s", data={"job_id": job.job_id})
+            dur = float(args.get("duration_seconds", 5.0))
+            job = self.scheduler.schedule_timer(dur, prompt_txt, on_fire=self.schedule_wakeup)
+            return ToolResult(ok=True, output=f"Scheduled one-shot timer {job.job_id} for {job.interval_seconds}s", data={"job_id": job.job_id})
+
+        if name == "ask_question":
+            question = str(args["question"]).strip()
+            options = [str(o) for o in (args.get("options") or []) if str(o).strip()]
+            if not options:
+                return ToolResult(ok=False, output="", error="At least one option is required.")
+            if self.question_handler is not None:
+                choice = await self.question_handler(question, options)
+                return ToolResult(ok=True, output=f"User selected: {choice}", data={"choice": choice})
+            return ToolResult(ok=True, output=f"Non-interactive mode: defaulted to '{options[0]}'", data={"choice": options[0]})
+
+        if name == "browser_action":
+            act = str(args["action"]).strip()
+            url = str(args["url"]).strip()
+            shot_path = None
+            if act == "screenshot":
+                shot_name = str(args.get("screenshot_name") or "browser_screenshot.png")
+                shot_path = self.brain.scratch_path(shot_name) if self.brain is not None else (self.workspace / shot_name)
+            ok_b, msg_b = await run_browser_action(
+                act,
+                url=url,
+                selector=str(args.get("selector", "")),
+                text=str(args.get("text", "")),
+                screenshot_path=shot_path,
+            )
+            return ToolResult(ok=ok_b, output=msg_b if ok_b else "", error="" if ok_b else msg_b)
+
+        if self.mcp_manager and name in self.mcp_manager.tools_by_name:
+            out = await self.mcp_manager.call_tool(name, args)
+            return ToolResult(ok=True, output=out)
 
         return ToolResult(ok=False, output="", error=f"Unknown tool: {name}")
