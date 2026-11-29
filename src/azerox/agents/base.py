@@ -42,6 +42,7 @@ class AgentResult:
 
 _JSON_TOOL_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL | re.IGNORECASE)
 _PRE_ACTION_NARRATION_RE = re.compile(r"(?:let me (?:write|create|build|generate)|i will now (?:write|create))\b", re.IGNORECASE)
 
 
@@ -82,6 +83,7 @@ class BaseAgent:
     role: AgentRole = AgentRole.ENGINEER
     system_prompt: str = "You are a helpful software engineering agent."
     allow_tools: bool = True
+    allowed_tools: frozenset[str] | None = None
 
     def __init__(
         self,
@@ -117,10 +119,18 @@ class BaseAgent:
         user_body = f"{context}\n\nTask:\n{prompt}".strip() if context else prompt
         messages.append(ChatMessage(role="user", content=user_body))
 
-        tools: list[ToolDefinition] | None = self.toolbox.definitions() if self.allow_tools else None
+        tools: list[ToolDefinition] | None = None
+        if self.allow_tools:
+            all_tools = self.toolbox.definitions()
+            tools = (
+                [t for t in all_tools if t.name in self.allowed_tools]
+                if self.allowed_tools is not None
+                else all_tools
+            )
         total_usage = TokenUsage()
         tool_count = 0
         completed_actions: list[str] = []
+        tool_summaries: list[str] = []
 
         per_call_timeout = min(45.0, max(0.2, self.timeout_seconds * 0.25))
         async def _loop() -> AgentResult:
@@ -131,6 +141,18 @@ class BaseAgent:
             else:
                 max_iters = 1
             for it_idx in range(max_iters):
+                if (
+                    self.allow_tools
+                    and self.role in (AgentRole.ENGINEER, AgentRole.DEBUGGER)
+                    and it_idx == max_iters - 2
+                    and not completed_actions
+                ):
+                    messages.append(
+                        ChatMessage(
+                            role="user",
+                            content="STOP reading/searching. Call write_file or edit_file NOW to implement the requested changes.",
+                        )
+                    )
                 if self.allow_tools and it_idx == max_iters - 1:
                     messages.append(
                         ChatMessage(
@@ -242,13 +264,40 @@ class BaseAgent:
                             pass
 
                 if not calls:
-                    cleaned_out = _THINK_TAG_RE.sub("", resp.content).strip()
+                    cleaned_out = _TOOL_CALL_TAG_RE.sub("", _THINK_TAG_RE.sub("", resp.content)).strip()
                     if completed_actions and (
                         not cleaned_out
                         or _PRE_ACTION_NARRATION_RE.search(cleaned_out)
                     ):
                         actions_block = "\n".join(f"- {act}" for act in completed_actions)
                         cleaned_out = f"Completed:\n{actions_block}"
+                    elif not cleaned_out and tool_count > 0:
+                        messages.append(
+                            ChatMessage(
+                                role="user",
+                                content="Provide a concise summary of your findings and verification results based on the tool outputs above.",
+                            )
+                        )
+                        try:
+                            sum_resp = await asyncio.wait_for(
+                                provider.generate(
+                                    _compact_history_messages(messages),
+                                    model,
+                                    tools=None,
+                                    temperature=self.temperature,
+                                    max_tokens=min(self.max_tokens, 1024),
+                                ),
+                                timeout=per_call_timeout,
+                            )
+                            total_usage.prompt_tokens += sum_resp.usage.prompt_tokens
+                            total_usage.completion_tokens += sum_resp.usage.completion_tokens
+                            total_usage.total_tokens += sum_resp.usage.total_tokens
+                            total_usage.cost_usd = round(total_usage.cost_usd + sum_resp.usage.cost_usd, 6)
+                            cleaned_out = _THINK_TAG_RE.sub("", sum_resp.content).strip()
+                        except Exception:
+                            cleaned_out = ""
+                        if not cleaned_out and tool_summaries:
+                            cleaned_out = "Observed:\n" + "\n".join(f"- {s}" for s in tool_summaries[-8:])
                     return AgentResult(
                         role=self.role.value,
                         success=True,
@@ -265,6 +314,8 @@ class BaseAgent:
                     if on_activity:
                         on_activity(self.role.value.upper(), f"Using {tc.name}")
                     res = await self.toolbox.execute(tc.name, tc.arguments, agent_name=self.role.value)
+                    first_line = (res.output if res.ok else res.error).splitlines()[0][:120] if (res.output or res.error) else "ok"
+                    tool_summaries.append(f"{tc.name}: {first_line}")
                     if res.ok and tc.name in ("write_file", "edit_file", "write_artifact", "git_commit"):
                         completed_actions.append(res.output.splitlines()[0])
                     tool_text = (

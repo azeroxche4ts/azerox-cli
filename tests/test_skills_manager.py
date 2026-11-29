@@ -98,9 +98,27 @@ def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
     sources = [src for src, _ in mgr.skill_roots()]
     assert sources == ["azerox", "workspace", "builtin"]
     builtin_names = {s.name for s in mgr.list_skills() if s.source == "builtin"}
-    assert {"spec-first", "frontend-craft", "verify-before-done", "project-scaffolder", "api-backend-builder"}.issubset(
-        builtin_names
-    )
+    assert {
+        "spec-first",
+        "frontend-craft",
+        "verify-before-done",
+        "project-scaffolder",
+        "api-backend-builder",
+        "docx",
+        "pptx",
+        "xlsx",
+        "pdf",
+        "docs-export",
+        "frontend-design",
+        "skill-creator",
+        "file-analyzer",
+        "web-research",
+        "code-engineer",
+        "data-viz",
+        "content-writer",
+    }.issubset(builtin_names)
+    assert any(s.name == "pdf" for s in mgr.match_for_goal("merge pdf and ocr scanned file"))
+    assert any(s.name == "xlsx" for s in mgr.match_for_goal("create xlsx spreadsheet with formulas"))
 
 
 def test_skills_install_local_via_slash_command(tmp_path: Path) -> None:

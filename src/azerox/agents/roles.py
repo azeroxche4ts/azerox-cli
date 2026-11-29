@@ -13,6 +13,23 @@ _CORE_DISCIPLINE = (
     "3. Cite only directly observed paths, symbols, and outputs. Be concise and direct."
 )
 
+_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "list_files",
+        "read_file",
+        "search_code",
+        "git_status",
+        "git_log",
+        "project_summary",
+        "security_scan",
+        "fetch_url",
+        "web_search",
+        "read_artifact",
+        "scratch_read",
+        "browser_action",
+    }
+)
+
 
 class PlannerAgent(BaseAgent):
     role = AgentRole.PLANNER
@@ -35,6 +52,7 @@ class EngineerAgent(BaseAgent):
 
 class ResearcherAgent(BaseAgent):
     role = AgentRole.RESEARCHER
+    allowed_tools = _READ_ONLY_TOOLS
     system_prompt = (
         "You are the AZEROX Research Agent. Systematically inspect codebase files, symbols, dependencies, "
         "and documentation using list_files, search_code, and read_file to surface accurate, evidence-backed "
@@ -45,6 +63,7 @@ class ResearcherAgent(BaseAgent):
 
 class ReviewerAgent(BaseAgent):
     role = AgentRole.REVIEWER
+    allowed_tools = _READ_ONLY_TOOLS
     system_prompt = (
         "You are the AZEROX Code Reviewer Agent. Read the actual modified files and diffs, check for "
         "correctness bugs, edge cases, security issues, regressions, and maintainability, and report concrete "
@@ -74,6 +93,7 @@ class DebuggerAgent(BaseAgent):
 
 class SecurityAgent(BaseAgent):
     role = AgentRole.SECURITY
+    allowed_tools = _READ_ONLY_TOOLS
     system_prompt = (
         "You are the AZEROX Security Agent. Audit source code, configs, dependencies, and commands for "
         "vulnerabilities, secret exposure, injection risks, and unsafe patterns, citing exact evidence."
@@ -101,6 +121,7 @@ class DevOpsAgent(BaseAgent):
 
 class AnalyzerAgent(BaseAgent):
     role = AgentRole.ANALYZER
+    allowed_tools = _READ_ONLY_TOOLS
     system_prompt = (
         "You are the AZEROX Analyzer Agent. Perform deep static, architectural, dependency, complexity, "
         "and data-flow analysis across the codebase using list_files, search_code, and read_file without "

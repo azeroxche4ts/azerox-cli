@@ -142,10 +142,20 @@ class BackgroundTaskManager:
         t = self.tasks.get(task_id)
         if t is None:
             return False
-        if t.process is not None and t.process.returncode is None:
-            t.process.kill()
-            t.status = "killed"
-            t.finished_at = datetime.now(timezone.utc).isoformat()
+        if t.process is not None:
+            if t.process.stdin is not None and not t.process.stdin.is_closing():
+                t.process.stdin.close()
+            if t.process.returncode is None:
+                t.process.kill()
+                try:
+                    await t.process.wait()
+                except Exception:
+                    pass
+                t.status = "killed"
+                t.finished_at = datetime.now(timezone.utc).isoformat()
+            transport = getattr(t.process, "_transport", None)
+            if transport is not None:
+                transport.close()
         if t.reader_task is not None and not t.reader_task.done():
             t.reader_task.cancel()
             try:

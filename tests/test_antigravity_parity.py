@@ -247,3 +247,64 @@ def test_cross_platform_gui_display_detection(monkeypatch) -> None:
     assert _has_gui_display() is False
     monkeypatch.setenv("DISPLAY", ":0")
     assert _has_gui_display() is True
+
+
+def test_agent_never_returns_empty_output_after_tool_calls(tmp_path: Path) -> None:
+    from azerox.agents.roles import ResearcherAgent
+
+    call_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_num
+        if request.url.path == "/api/chat":
+            call_num += 1
+            if call_num == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{"function": {"name": "list_files", "arguments": {}}}],
+                        },
+                        "prompt_eval_count": 5,
+                        "eval_count": 2,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": ""}, "prompt_eval_count": 5, "eval_count": 1},
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        (tmp_path / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+        ui = TerminalUI(console=Console(quiet=True))
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+            transport=httpx.MockTransport(handler),
+        )
+        await app.initialize()
+        agent = ResearcherAgent(router=app.router, toolbox=app.toolbox)
+        res = await agent.run("inspect workspace")
+        assert res.success is True
+        assert res.output.strip() != ""
+        assert "list_files" in res.output
+
+    asyncio.run(_run())
+
+
+def test_agent_strips_raw_xml_tool_call_and_restricts_readonly_roles() -> None:
+    from azerox.agents.base import _TOOL_CALL_TAG_RE
+    from azerox.agents.roles import EngineerAgent, ResearcherAgent, ReviewerAgent
+
+    raw = "<tool_call> <function=read_file> <parameter=path> .gitignore </tool_call>"
+    assert _TOOL_CALL_TAG_RE.sub("", raw).strip() == ""
+    assert ResearcherAgent.allowed_tools is not None
+    assert "write_file" not in ResearcherAgent.allowed_tools
+    assert ReviewerAgent.allowed_tools is not None
+    assert "write_file" not in ReviewerAgent.allowed_tools
+    assert EngineerAgent.allowed_tools is None

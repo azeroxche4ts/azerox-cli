@@ -141,13 +141,20 @@ class MCPStdioConnection:
             return await asyncio.wait_for(_read_matching(), timeout=timeout_seconds)
 
     async def close(self) -> None:
-        if self.process is not None and self.process.returncode is None:
-            self.process.terminate()
-            try:
-                await asyncio.wait_for(self.process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
-                self.process.kill()
-                await self.process.wait()
+        if self.process is not None:
+            if self.process.stdin is not None and not self.process.stdin.is_closing():
+                self.process.stdin.close()
+            if self.process.returncode is None:
+                self.process.terminate()
+                try:
+                    await asyncio.wait_for(self.process.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    self.process.kill()
+                    await self.process.wait()
+            transport = getattr(self.process, "_transport", None)
+            if transport is not None:
+                transport.close()
+            self.process = None
 
 
 class MCPClientManager:
