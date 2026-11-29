@@ -41,6 +41,8 @@ class AgentResult:
 
 
 _JSON_TOOL_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_PRE_ACTION_NARRATION_RE = re.compile(r"(?:let me (?:write|create|build|generate)|i will now (?:write|create))\b", re.IGNORECASE)
 
 
 def _truncate_tool_output(text: str, limit: int = 2000) -> str:
@@ -118,13 +120,27 @@ class BaseAgent:
         tools: list[ToolDefinition] | None = self.toolbox.definitions() if self.allow_tools else None
         total_usage = TokenUsage()
         tool_count = 0
+        completed_actions: list[str] = []
 
-        per_call_timeout = min(120.0, max(0.2, self.timeout_seconds * 0.4))
+        per_call_timeout = min(45.0, max(0.2, self.timeout_seconds * 0.25))
         async def _loop() -> AgentResult:
             nonlocal tool_count, provider, model
             tried: set[tuple[str, str]] = set()
-            max_iters = self.max_iterations if self.allow_tools else 1
-            for _ in range(max_iters):
+            if self.allow_tools:
+                max_iters = max(self.max_iterations, 14) if self.role in (AgentRole.ENGINEER, AgentRole.DEBUGGER, AgentRole.TESTER) else self.max_iterations
+            else:
+                max_iters = 1
+            for it_idx in range(max_iters):
+                if self.allow_tools and it_idx == max_iters - 1:
+                    messages.append(
+                        ChatMessage(
+                            role="user",
+                            content=(
+                                "You are on your final tool iteration. Do not run exploratory list/search commands; "
+                                "execute your write_file/edit_file or final verification check NOW."
+                            ),
+                        )
+                    )
                 while True:
                     tried.add((provider.name, model))
                     try:
@@ -226,10 +242,17 @@ class BaseAgent:
                             pass
 
                 if not calls:
+                    cleaned_out = _THINK_TAG_RE.sub("", resp.content).strip()
+                    if completed_actions and (
+                        not cleaned_out
+                        or _PRE_ACTION_NARRATION_RE.search(cleaned_out)
+                    ):
+                        actions_block = "\n".join(f"- {act}" for act in completed_actions)
+                        cleaned_out = f"Completed:\n{actions_block}"
                     return AgentResult(
                         role=self.role.value,
                         success=True,
-                        output=resp.content,
+                        output=cleaned_out,
                         provider=provider.name,
                         model=model,
                         usage=total_usage,
@@ -242,6 +265,8 @@ class BaseAgent:
                     if on_activity:
                         on_activity(self.role.value.upper(), f"Using {tc.name}")
                     res = await self.toolbox.execute(tc.name, tc.arguments, agent_name=self.role.value)
+                    if res.ok and tc.name in ("write_file", "edit_file", "write_artifact", "git_commit"):
+                        completed_actions.append(res.output.splitlines()[0])
                     tool_text = (
                         res.output
                         if res.ok

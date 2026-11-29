@@ -8,7 +8,7 @@ from azerox.config.models import AgentRole
 
 _CORE_DISCIPLINE = (
     "\n\nRules:\n"
-    "1. Locate files/symbols first (list_files/search_code), then read_file only the needed range.\n"
+    "1. Do NOT repeat list_files/ls. If creating a new file, call write_file directly after at most 1 quick check.\n"
     "2. Make minimal, focused edits; verify with run_command after changes and fix any failures.\n"
     "3. Cite only directly observed paths, symbols, and outputs. Be concise and direct."
 )

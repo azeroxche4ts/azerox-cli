@@ -331,3 +331,23 @@ def test_auto_mode_exhausts_provider_models_then_switches_provider(tmp_path) -> 
     )
     assert nxt_skip is not None
     assert nxt_skip[0].name == "gemini"
+
+
+def test_openai_compatible_stream_error_reads_body_cleanly() -> None:
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text='{"error":"rate limit"}')
+
+    prov = OpenAICompatibleProvider(
+        base_url="http://localhost:3001/v1",
+        api_key="freellmapi-test",
+        provider_name="freellmapi",
+        max_retries=0,
+        transport=httpx.MockTransport(err_handler),
+    )
+
+    async def _run() -> None:
+        async for _ in prov.stream([ChatMessage(role="user", content="hello")], "gpt-oss-120b"):
+            pass
+
+    with pytest.raises(ProviderRateLimitError, match="rate limit"):
+        asyncio.run(_run())

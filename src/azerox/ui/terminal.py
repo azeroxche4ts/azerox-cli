@@ -207,6 +207,21 @@ class PipelineMonitor:
         if len(self.events) > 8:
             self.events = self.events[-8:]
 
+    def set_event(self, role: str, message: str) -> None:
+        """Update the latest event for `role` in place, or append if none exists."""
+        ts = datetime.now().strftime("%H:%M:%S")
+        rkey = role.strip().lower()
+        short_msg = " ".join(message.strip().split())
+        if len(short_msg) > 72:
+            short_msg = short_msg[:69] + "..."
+        for i in range(len(self.events) - 1, -1, -1):
+            if self.events[i][1] == rkey:
+                self.events[i] = (ts, rkey, short_msg)
+                return
+        self.events.append((ts, rkey, short_msg))
+        if len(self.events) > 8:
+            self.events = self.events[-8:]
+
     def render(self) -> Panel:
         p_lines: list[Text] = [Text("PIPELINE", style=f"bold {self.accent_style}")]
         for st in self.stages:

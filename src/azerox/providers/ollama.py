@@ -183,6 +183,8 @@ class OllamaProvider(BaseProvider):
         try:
             async with self._client() as client:
                 async with client.stream("POST", "/api/chat", json=payload) as resp:
+                    if resp.status_code >= 400:
+                        await resp.aread()
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if not line.strip():

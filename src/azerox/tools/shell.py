@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 import time
 from dataclasses import dataclass
@@ -55,13 +56,23 @@ async def run_command_async(
             stderr=asyncio.subprocess.PIPE,
         )
     else:
-        parts = shlex.split(command)
-        proc = await asyncio.create_subprocess_exec(
-            *parts,
-            cwd=str(cwd),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        parts = shlex.split(command, posix=(os.name != "nt"))
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *parts,
+                cwd=str(cwd),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            if os.name != "nt":
+                raise
+            proc = await asyncio.create_subprocess_shell(
+                command,
+                cwd=str(cwd),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
 
     timed_out = False
     try:

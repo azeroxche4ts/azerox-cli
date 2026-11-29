@@ -96,7 +96,11 @@ def test_skills_slash_command(tmp_path: Path) -> None:
 def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
     mgr = SkillManager(AzeroxConfig(), workspace=tmp_path, config_dir=tmp_path / "cfg")
     sources = [src for src, _ in mgr.skill_roots()]
-    assert sources == ["azerox", "workspace"]
+    assert sources == ["azerox", "workspace", "builtin"]
+    builtin_names = {s.name for s in mgr.list_skills() if s.source == "builtin"}
+    assert {"spec-first", "frontend-craft", "verify-before-done", "project-scaffolder", "api-backend-builder"}.issubset(
+        builtin_names
+    )
 
 
 def test_skills_install_local_via_slash_command(tmp_path: Path) -> None:

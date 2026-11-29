@@ -56,6 +56,9 @@ def _parse_frontmatter(skill_md: Path) -> tuple[str, str]:
     return name, desc
 
 
+BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent / "builtin"
+
+
 class SkillManager:
     """Manages skills installed inside AZEROX (~/.config/azerox/skills and workspace .azerox/skills)."""
 
@@ -85,6 +88,8 @@ class SkillManager:
                 cand = self.workspace / rel
                 if cand.is_dir():
                     roots.append(("workspace", cand))
+        if BUILTIN_SKILLS_DIR.is_dir():
+            roots.append(("builtin", BUILTIN_SKILLS_DIR))
         return roots
 
     def list_skills(self) -> list[SkillInfo]:

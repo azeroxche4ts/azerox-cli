@@ -169,7 +169,10 @@ class SecretVault:
             return self.salt_path.read_bytes()
         salt = os.urandom(16)
         self.salt_path.write_bytes(salt)
-        os.chmod(self.salt_path, 0o600)
+        try:
+            os.chmod(self.salt_path, 0o600)
+        except OSError:
+            pass
         return salt
 
     def _derive_fernet(self) -> Fernet:
@@ -232,7 +235,10 @@ class SecretVault:
         token = fernet.encrypt(json.dumps(payload).encode("utf-8"))
         tmp_path = self.vault_path.with_suffix(".enc.tmp")
         tmp_path.write_bytes(token)
-        os.chmod(tmp_path, 0o600)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
         tmp_path.replace(self.vault_path)
 
     def set_key(self, provider: str, secret: str, model: str | None = None) -> CredentialRecord:

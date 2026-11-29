@@ -90,6 +90,10 @@ def save_config(
     tmp_path = target.with_suffix(".yaml.tmp")
     payload = yaml.safe_dump(config.export_safe_dict(), sort_keys=False)
     tmp_path.write_text(payload, encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
+    if os.name != "nt":
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
     tmp_path.replace(target)
     return target

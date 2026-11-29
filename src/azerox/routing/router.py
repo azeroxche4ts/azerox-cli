@@ -42,6 +42,13 @@ _GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
     "gemma-3-27b-it",
 )
 
+_OPENROUTER_FREE_FALLBACK_MODELS: tuple[str, ...] = (
+    "openrouter/free",
+    "qwen/qwen3-coder:free",
+    "google/gemma-3-27b-it:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+)
+
 
 class ModelRouter:
     """Selects the best provider & model for an agent or task."""
@@ -234,6 +241,10 @@ class ModelRouter:
                     for gm in _GEMINI_FALLBACK_MODELS:
                         if gm not in same_prov_candidates:
                             same_prov_candidates.append(gm)
+                elif cur == "openrouter":
+                    for orm in _OPENROUTER_FREE_FALLBACK_MODELS:
+                        if orm not in same_prov_candidates:
+                            same_prov_candidates.append(orm)
                 for dm in self._discovered_models_cache.get(cur, ()):
                     if dm not in same_prov_candidates:
                         same_prov_candidates.append(dm)

@@ -170,3 +170,80 @@ def test_btw_streaming_and_attach_commands(tmp_path: Path) -> None:
         assert report.summary == "Hello!"
 
     asyncio.run(_run())
+
+
+def test_agent_replaces_pre_action_narration_after_write_file(tmp_path: Path) -> None:
+    import json
+    from azerox.agents.roles import EngineerAgent
+    from azerox.config.models import AzeroxConfig
+
+    call_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_num
+        if request.url.path == "/api/chat":
+            call_num += 1
+            if call_num == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {
+                            "role": "assistant",
+                            "content": "Let me write a complete HTML file.",
+                            "tool_calls": [
+                                {"function": {"name": "write_file", "arguments": {"path": "demo.html", "content": "<h1>Hi</h1>"}}}
+                            ],
+                        },
+                        "prompt_eval_count": 5,
+                        "eval_count": 5,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "role": "assistant",
+                        "content": "<think>internal</think>Let me write a complete HTML file.",
+                    },
+                    "prompt_eval_count": 5,
+                    "eval_count": 5,
+                },
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        ui = TerminalUI(console=Console(quiet=True))
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+            transport=httpx.MockTransport(handler),
+        )
+        await app.initialize()
+        app.approvals.mode = ExecutionMode.AUTONOMOUS
+        agent = EngineerAgent(router=app.router, toolbox=app.toolbox)
+        res = await agent.run("create demo.html")
+        assert res.success is True
+        assert "Wrote demo.html" in res.output
+        assert "<think>" not in res.output
+
+    asyncio.run(_run())
+
+
+def test_cross_platform_gui_display_detection(monkeypatch) -> None:
+    import sys
+    from azerox.app import _has_gui_display
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _has_gui_display() is True
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _has_gui_display() is True
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert _has_gui_display() is False
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert _has_gui_display() is True

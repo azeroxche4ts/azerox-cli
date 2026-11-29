@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import signal
 import sys
-import termios
 import time
 from pathlib import Path
+
+try:
+    import termios
+except ImportError:  # Windows
+    termios = None  # type: ignore[assignment]
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.filters import Condition
@@ -96,6 +101,13 @@ SLASH_COMMANDS: dict[str, str] = {
     "/clear": "Stop all tasks, clear conversation, and start a new one",
     "/exit": "Exit AZEROX",
 }
+
+
+def _has_gui_display() -> bool:
+    """Return True when a desktop GUI (Tkinter) display is available on this OS."""
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 class AzeroxApp:
@@ -356,7 +368,7 @@ class AzeroxApp:
         def _on_stream(delta: str) -> None:
             stream_buf.append(delta)
             if self.ui.is_interactive and delta:
-                monitor.add_event("stream", "".join(stream_buf)[-72:])
+                monitor.set_event("stream", "".join(stream_buf)[-72:])
                 _refresh_live()
 
         loop = asyncio.get_running_loop()
@@ -371,9 +383,10 @@ class AzeroxApp:
         )
         self._active_tasks.add(active_task)
         sigint_installed = False
+        prev_sigint_handler = None
         old_termios = None
         stdin_fd: int | None = None
-        if sys.stdin.isatty():
+        if termios is not None and sys.stdin.isatty():
             try:
                 stdin_fd = sys.stdin.fileno()
                 old_termios = termios.tcgetattr(stdin_fd)
@@ -386,7 +399,11 @@ class AzeroxApp:
             loop.add_signal_handler(signal.SIGINT, active_task.cancel)
             sigint_installed = True
         except (NotImplementedError, RuntimeError, ValueError):
-            pass
+            try:
+                prev_sigint_handler = signal.getsignal(signal.SIGINT)
+                signal.signal(signal.SIGINT, lambda *_a: loop.call_soon_threadsafe(active_task.cancel))
+            except Exception:
+                prev_sigint_handler = None
 
         try:
             if self.ui.is_interactive:
@@ -414,7 +431,7 @@ class AzeroxApp:
             return
         finally:
             self._active_tasks.discard(active_task)
-            if old_termios is not None and stdin_fd is not None:
+            if termios is not None and old_termios is not None and stdin_fd is not None:
                 try:
                     termios.tcsetattr(stdin_fd, termios.TCSANOW, old_termios)
                 except Exception:
@@ -423,6 +440,11 @@ class AzeroxApp:
                 try:
                     loop.remove_signal_handler(signal.SIGINT)
                 except (NotImplementedError, RuntimeError, ValueError):
+                    pass
+            elif prev_sigint_handler is not None:
+                try:
+                    signal.signal(signal.SIGINT, prev_sigint_handler)
+                except Exception:
                     pass
 
         elapsed = round(time.monotonic() - start, 2)
@@ -1756,7 +1778,7 @@ class AzeroxApp:
         from azerox.ui.key_gui import classify_provider_tier
 
         if not args:
-            if self.ui.is_interactive and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            if self.ui.is_interactive and _has_gui_display():
                 try:
                     launch_usage_tokens_gui(
                         self.config,
@@ -2078,6 +2100,8 @@ class AzeroxApp:
                     await self._current_run_task
                 except asyncio.CancelledError:
                     pass
+                except Exception as exc:
+                    self.ui.print_error(f"Task failed: {exc}")
                 finally:
                     self._current_run_task = None
                     task_queue.task_done()

@@ -185,6 +185,8 @@ class AnthropicProvider(BaseProvider):
         try:
             async with self._client() as client:
                 async with client.stream("POST", "/v1/messages", headers=self._headers(), json=payload) as resp:
+                    if resp.status_code >= 400:
+                        await resp.aread()
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if not line.startswith("data: "):

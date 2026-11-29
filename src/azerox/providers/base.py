@@ -200,7 +200,11 @@ class BaseProvider(ABC):
             return ProviderUnavailableError(self.name, f"Cannot connect to {self.base_url}")
         if isinstance(exc, httpx.HTTPStatusError):
             code = exc.response.status_code
-            body = redact_secrets(exc.response.text[:300], [self.api_key] if self.api_key else ())
+            try:
+                raw_text = exc.response.text[:300]
+            except httpx.ResponseNotRead:
+                raw_text = f"HTTP {code}"
+            body = redact_secrets(raw_text, [self.api_key] if self.api_key else ())
             if code in (401, 403):
                 return ProviderAuthError(self.name, f"Authentication failed ({code}): {body}", code)
             if code == 429:
@@ -239,7 +243,7 @@ class BaseProvider(ABC):
                 )
                 if not should_retry or attempt >= self.max_retries:
                     raise self._normalize_http_error(exc) from exc
-                await asyncio.sleep(min(2.0**attempt * 0.5, 4.0))
+                await asyncio.sleep(min(0.5 * (2**attempt), 1.5))
         raise self._normalize_http_error(last_exc or RuntimeError("Unknown provider failure"))
 
     @abstractmethod

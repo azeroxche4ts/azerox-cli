@@ -188,13 +188,15 @@ class MultiAgentOrchestrator:
     def _build_agent(self, role: AgentRole) -> BaseAgent:
         cls = ROLE_AGENT_CLASSES.get(role, ROLE_AGENT_CLASSES[AgentRole.ENGINEER])
         acfg = self.config.agents.get(role.value)
+        raw_max_tok = acfg.max_tokens if acfg else 2048
+        max_tok = max(raw_max_tok, 4096) if role == AgentRole.ENGINEER else raw_max_tok
         return cls(
             router=self.router,
             toolbox=self.toolbox,
             max_iterations=self.config.max_iterations,
             timeout_seconds=acfg.timeout_seconds if acfg else 600,
             temperature=acfg.temperature if acfg else 0.2,
-            max_tokens=acfg.max_tokens if acfg else 2048,
+            max_tokens=max_tok,
         )
 
     def _recent_history_block(self, limit: int = 4, max_chars: int = 240) -> str:

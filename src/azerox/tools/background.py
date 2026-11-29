@@ -95,6 +95,9 @@ class BackgroundTaskManager:
             except asyncio.CancelledError:
                 bt.status = "killed"
                 raise
+            except Exception as exc:
+                bt.status = "failed"
+                bt.output_chunks.append(f"\n[reader error: {exc}]\n")
             finally:
                 bt.finished_at = datetime.now(timezone.utc).isoformat()
 
@@ -245,6 +248,8 @@ class ScheduleManager:
             except asyncio.CancelledError:
                 job.status = "cancelled"
                 raise
+            except Exception:
+                job.status = "failed"
 
         job.task = asyncio.create_task(_runner())
         return job
