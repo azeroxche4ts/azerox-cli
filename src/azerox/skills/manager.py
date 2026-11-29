@@ -224,7 +224,8 @@ class SkillManager:
 
     def match_for_goal(self, goal: str, limit: int = 2) -> list[SkillInfo]:
         """Return enabled skills relevant to the user's goal."""
-        tokens = {t for t in re.findall(r"[a-z0-9_-]{3,}", goal.lower())}
+        goal_lower = goal.lower()
+        tokens = {t for t in re.findall(r"[a-z0-9_-]{3,}", goal_lower)}
         if not tokens:
             return []
         scored: list[tuple[int, SkillInfo]] = []
@@ -233,20 +234,27 @@ class SkillManager:
                 continue
             name_lower = skill.name.lower()
             desc_lower = skill.description.lower()
+            body_lower = ""
+            try:
+                body_lower = skill.path.read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                pass
             score = 0
-            if name_lower in goal.lower():
+            if name_lower in goal_lower:
                 score += 5
             for tok in tokens:
                 if tok in name_lower:
                     score += 3
                 elif tok in desc_lower:
+                    score += 2
+                elif tok in body_lower:
                     score += 1
             if score >= 3:
                 scored.append((score, skill))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [s for _, s in scored[:limit]]
 
-    def catalog_summary(self, max_items: int = 60) -> str:
+    def catalog_summary(self, max_items: int = 80) -> str:
         """Return a compact summary of enabled installed skills and their SKILL.md paths."""
         enabled = [s for s in self.list_skills() if s.enabled]
         if not enabled:
