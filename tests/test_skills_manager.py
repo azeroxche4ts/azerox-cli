@@ -116,9 +116,11 @@ def test_skill_roots_only_include_azerox_and_workspace(tmp_path: Path) -> None:
         "code-engineer",
         "data-viz",
         "content-writer",
+        "llm-customization",
     }.issubset(builtin_names)
     assert any(s.name == "pdf" for s in mgr.match_for_goal("merge pdf and ocr scanned file"))
     assert any(s.name == "xlsx" for s in mgr.match_for_goal("create xlsx spreadsheet with formulas"))
+    assert any(s.name == "llm-customization" for s in mgr.match_for_goal("prepare jsonl data for qlora fine-tuning and rag"))
 
 
 def test_skills_install_local_via_slash_command(tmp_path: Path) -> None:
