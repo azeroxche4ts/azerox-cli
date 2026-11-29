@@ -238,7 +238,7 @@ class BaseAgent:
                             raise exc
                         provider, model = nxt
                         if on_activity:
-                            err_note = str(exc).splitlines()[0][:80]
+                            err_note = (str(exc).splitlines() or [type(exc).__name__])[0][:80]
                             on_activity(
                                 self.role.value.upper(),
                                 f"Attempt failed ({err_note}); switching to {provider.name}/{model}",
@@ -334,14 +334,16 @@ class BaseAgent:
                     if on_activity:
                         on_activity(self.role.value.upper(), f"Using {tc.name}")
                     res = await self.toolbox.execute(tc.name, tc.arguments, agent_name=self.role.value)
-                    first_line = (res.output if res.ok else res.error).splitlines()[0][:120] if (res.output or res.error) else "ok"
+                    raw_summary = (res.output or res.error) if res.ok else (res.error or res.output)
+                    first_line = (raw_summary.splitlines() or ["ok"])[0][:120]
                     tool_summaries.append(f"{tc.name}: {first_line}")
-                    if res.ok and tc.name in ("write_file", "edit_file", "write_artifact", "git_commit"):
+                    if res.ok and tc.name in ("write_file", "edit_file", "write_artifact", "git_commit") and res.output.strip():
                         completed_actions.append(res.output.splitlines()[0])
+                    err_body = res.error or res.output or "Unknown tool error"
                     tool_text = (
                         res.output
                         if res.ok
-                        else f"ERROR: {res.error}\nAdjust your approach or inspect the target before retrying."
+                        else f"ERROR: {err_body}\nAdjust your approach or inspect the target before retrying."
                     )
                     messages.append(
                         ChatMessage(

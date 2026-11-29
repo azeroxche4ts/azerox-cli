@@ -419,9 +419,11 @@ class Toolbox:
                     log_dir=log_dir,
                 )
                 if completed:
+                    out_txt = f"exit={bt.exit_code}\n{bt.output_text()}".strip()
                     return ToolResult(
                         ok=bt.exit_code == 0,
-                        output=f"exit={bt.exit_code}\n{bt.output_text()}".strip(),
+                        output=out_txt,
+                        error="" if bt.exit_code == 0 else out_txt,
                         data={"task_id": bt.task_id, "status": bt.status},
                     )
                 return ToolResult(
@@ -440,7 +442,12 @@ class Toolbox:
             combined = f"exit={res.exit_code} ({res.duration_ms}ms)\n{res.stdout}"
             if res.stderr:
                 combined += f"\n[stderr]\n{res.stderr}"
-            return ToolResult(ok=res.exit_code == 0 and not res.timed_out, output=combined.strip())
+            ok_cmd = res.exit_code == 0 and not res.timed_out
+            return ToolResult(
+                ok=ok_cmd,
+                output=combined.strip(),
+                error="" if ok_cmd else (res.stderr.strip() or combined.strip()),
+            )
 
         if name == "git_status":
             res = await run_command_async(["git", "status", "--short"], self.workspace, timeout_seconds=15)
