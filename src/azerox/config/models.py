@@ -160,6 +160,7 @@ class AzeroxConfig(BaseModel):
     cost_budget_usd: float = Field(default=5.0, ge=0.0, le=1000.0)
     require_approval_for_mutations: bool = True
     low_memory_mode: bool = False
+    auto_update: bool = True
     excluded_dirs: list[str] = Field(
         default_factory=lambda: [
             ".git",

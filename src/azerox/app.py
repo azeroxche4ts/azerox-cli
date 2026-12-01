@@ -98,6 +98,7 @@ SLASH_COMMANDS: dict[str, str] = {
     "/config": "Inspect or update config (/config mode <plan|assisted|autonomous> | save)",
     "/theme": "Select or switch the active UI color theme",
     "/doctor": "Run environment, provider, and vault diagnostics",
+    "/update": "Check for and apply the latest update from GitHub",
     "/clear": "Stop all tasks, clear conversation, and start a new one",
     "/exit": "Exit AZEROX",
 }
@@ -1041,6 +1042,18 @@ class AzeroxApp:
 
         if cmd == "/doctor":
             await self._handle_doctor()
+            return True
+
+        if cmd == "/update":
+            from azerox.updater import check_and_apply_update
+
+            res = await asyncio.to_thread(check_and_apply_update, config_dir=self.config_dir, force=True)
+            if res.status == "error":
+                self.ui.print_error(res.message)
+            elif res.updated:
+                self.ui.print_info(f"{res.message} Restart `azerox` to use the new version.")
+            else:
+                self.ui.print_info(res.message or f"Update status: {res.status}")
             return True
 
         self.ui.print_error(f"Unknown command: {cmd}. Type /help for available commands.")

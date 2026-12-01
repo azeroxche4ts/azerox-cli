@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import click
@@ -13,6 +14,7 @@ from azerox.config.models import ExecutionMode
 from azerox.config.secrets import SecretVault
 from azerox.config.settings import load_config
 from azerox.ui.key_gui import launch_key_setup_gui
+from azerox.updater import check_and_apply_update, reexec_current_process
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})
@@ -28,6 +30,8 @@ from azerox.ui.key_gui import launch_key_setup_gui
 )
 @click.option("--workspace", type=click.Path(exists=True, file_okay=False, path_type=Path), default=None, help="Target workspace directory.")
 @click.option("--setup", is_flag=True, help="Open the graphical API key and provider setup window.")
+@click.option("--update", is_flag=True, help="Check for and install the latest update from GitHub.")
+@click.option("--no-update", is_flag=True, help="Skip automatic GitHub update check on startup.")
 @click.version_option(__version__, "-v", "--version", prog_name="azerox")
 def main(
     prompt: tuple[str, ...],
@@ -37,10 +41,25 @@ def main(
     mode: str | None,
     workspace: Path | None,
     setup: bool,
+    update: bool,
+    no_update: bool,
 ) -> None:
     """Azerox CLI — Multi-Agent AI Terminal Engineering System."""
+    if update:
+        res = check_and_apply_update(force=True)
+        click.echo(res.message or f"Update status: {res.status}")
+        if res.status == "error":
+            raise click.ClickException(res.message)
+        return
+
+    cfg = load_config(workspace=workspace)
+    if cfg.auto_update and not no_update and "PYTEST_CURRENT_TEST" not in os.environ:
+        res = check_and_apply_update()
+        if res.updated:
+            click.echo(f"[AZEROX] {res.message} Restarting...")
+            reexec_current_process()
+
     if setup:
-        cfg = load_config(workspace=workspace)
         vault = SecretVault()
         try:
             launch_key_setup_gui(cfg, vault)
