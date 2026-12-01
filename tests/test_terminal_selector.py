@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from rich.console import Console
 
@@ -103,5 +103,11 @@ def test_interactive_selectors_for_mode_provider_models_keys(tmp_path: Path) -> 
 
         # /key alias and /keys list split into PAID, FREE, CUSTOM, LOCAL
         assert await app.handle_input("/key list") is True
+
+        # Without setup/keys (and offline Ollama), /all-models does not show unconfigured/offline models
+        ui.select_option = _capture_select  # type: ignore[method-assign]
+        with patch.object(app.registry.get("ollama"), "list_models", side_effect=RuntimeError("offline")):
+            assert await app.handle_input("/all-models") is True
+        assert [opt[0] for opt in captured_options] == ["auto::auto"]
 
     asyncio.run(_run())

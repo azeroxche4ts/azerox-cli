@@ -1145,6 +1145,13 @@ class AzeroxApp:
             if prov is None or prov.category not in cat_rows:
                 continue
             prov_cfg = self.config.providers.get(name)
+            if not prov.is_local and name != "openai_compatible" and not prov.api_key:
+                if target_provider is not None:
+                    fallback_id = (prov_cfg.default_model if prov_cfg and prov_cfg.default_model else "-")
+                    cat_rows[prov.category].append(
+                        ["", name, fallback_id, "-", "-", "-", "not configured (no key)"]
+                    )
+                continue
             try:
                 discovered = await prov.list_models()
                 for m in discovered[:max_per_provider]:
@@ -1168,19 +1175,11 @@ class AzeroxApp:
                         ]
                     )
             except Exception:
-                fallback_id = (prov_cfg.default_model if prov_cfg and prov_cfg.default_model else "-")
-                active = "*" if (name == self.config.default_provider and fallback_id == self.config.default_model) else ""
-                if fallback_id != "-":
-                    model_options.append(
-                        (
-                            f"{name}::{fallback_id}",
-                            f"{name}/{fallback_id}",
-                            f"{prov.category.value} • configured (offline/no key)",
-                        )
+                if target_provider is not None:
+                    fallback_id = (prov_cfg.default_model if prov_cfg and prov_cfg.default_model else "-")
+                    cat_rows[prov.category].append(
+                        ["", name, fallback_id, "-", "-", "-", "offline / unavailable"]
                     )
-                cat_rows[prov.category].append(
-                    [active, name, fallback_id, "-", "-", "-", "configured (offline/no key)"]
-                )
 
         if (not args or target_provider is not None or show_all) and model_options:
             current_key = f"{self.config.default_provider}::{self.config.default_model}"

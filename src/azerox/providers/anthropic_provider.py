@@ -71,7 +71,7 @@ class AnthropicProvider(BaseProvider):
 
     async def list_models(self) -> list[ModelInfo]:
         if not self.api_key:
-            return list(ANTHROPIC_MODELS)
+            raise ProviderAuthError(self.name, "Missing API key for anthropic. Use /keys add anthropic.")
         try:
             resp = await self._request_with_retry("GET", "/v1/models", headers=self._headers())
             data = resp.json()
