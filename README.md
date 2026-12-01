@@ -1,10 +1,14 @@
 # AZEROX — Multi-Agent AI Terminal
 
-AZEROX is a terminal-native multi-agent AI engineering and assistant system for Linux, supporting local **Ollama** models, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **9 built-in presets** (Groq, DeepSeek, Mistral, xAI, Together, Perplexity, Fireworks, Cerebras, NVIDIA NIM), and **custom OpenAI-compatible endpoints**.
+AZEROX is a terminal-native multi-agent AI engineering and assistant system for Linux, macOS, and Windows, supporting local **Ollama** models, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **9 built-in presets** (Groq, DeepSeek, Mistral, xAI, Together, Perplexity, Fireworks, Cerebras, NVIDIA NIM), and **custom OpenAI-compatible endpoints**.
 
 Repository: <https://github.com/azeroxche4ts/azerox-cli>
 
 ## Installation
+
+**Prerequisites:** Python **3.11+** and **Git**.
+
+### Linux
 
 Run the one-step installer so `azerox` can be launched directly from any terminal:
 
@@ -17,8 +21,8 @@ cd azerox-cli
 Or install with `pipx` / `pip`:
 
 ```bash
-pipx install .
-# or
+pipx install git+https://github.com/azeroxche4ts/azerox-cli.git
+# or from a cloned repo:
 pip install -e .
 ```
 
@@ -27,6 +31,55 @@ To uninstall the terminal command:
 ```bash
 ./install.sh --uninstall
 ```
+
+### macOS
+
+Using the installer script (adds `azerox` to `~/.local/bin` and updates `~/.zshrc` if needed):
+
+```bash
+git clone https://github.com/azeroxche4ts/azerox-cli.git
+cd azerox-cli
+./install.sh
+```
+
+Or install globally with `pipx` (recommended via Homebrew `brew install pipx`):
+
+```bash
+pipx install git+https://github.com/azeroxche4ts/azerox-cli.git
+```
+
+### Windows
+
+Using **PowerShell** (with `pip` or `pipx`):
+
+```powershell
+git clone https://github.com/azeroxche4ts/azerox-cli.git
+cd azerox-cli
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .
+```
+
+Or install directly with `pipx` / `pip` from GitHub:
+
+```powershell
+pipx install git+https://github.com/azeroxche4ts/azerox-cli.git
+# or
+pip install git+https://github.com/azeroxche4ts/azerox-cli.git
+```
+
+> **Tip:** If `.venv\Scripts\Activate.ps1` is blocked by PowerShell execution policy, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` first, or use Command Prompt (`.\.venv\Scripts\activate.bat`).
+
+### Automatic Updates
+
+AZEROX automatically checks GitHub (`main`) on startup and updates itself when new commits are pushed. You can also update manually at any time:
+
+```bash
+azerox --update      # Force check & update from CLI
+azerox --no-update   # Skip auto-update check for this run
+```
+
+Inside the interactive terminal, run `/update`.
 
 ## Quick Start
 
