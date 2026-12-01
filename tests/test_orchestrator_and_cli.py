@@ -463,3 +463,37 @@ def test_agent_timeout_default_and_v1_migration(tmp_path: Path) -> None:
     assert compacted[1].content.endswith("...[compacted]")
     assert len(compacted[2].content) == 500
     assert len(compacted[3].content) == 500
+
+
+def test_run_prompt_requires_setup_when_no_providers_configured(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock, patch
+    from rich.console import Console
+    from azerox.providers.base import ProviderHealth
+    from azerox.ui.terminal import TerminalUI
+
+    for env_var in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+
+    async def _run() -> None:
+        buf = Console(record=True, width=120)
+        ui = TerminalUI(console=buf)
+        app = AzeroxApp(
+            workspace=tmp_path,
+            config_dir=tmp_path / "cfg",
+            data_dir=tmp_path / "data",
+            ui=ui,
+        )
+        await app.initialize()
+        ollama_prov = app.registry.get("ollama")
+        assert ollama_prov is not None
+        with (
+            patch.object(ollama_prov, "health_check", AsyncMock(return_value=ProviderHealth(provider="ollama", healthy=False, message="offline"))),
+            patch.object(app.orchestrator, "execute_goal", AsyncMock()) as mocked_orch,
+        ):
+            await app.handle_input("hello")
+        mocked_orch.assert_not_called()
+        out = buf.export_text()
+        assert "/setup" in out
+        assert "Cannot connect" not in out
+
+    asyncio.run(_run())

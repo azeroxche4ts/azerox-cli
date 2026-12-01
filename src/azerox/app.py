@@ -294,6 +294,23 @@ class AzeroxApp:
     async def run_prompt(self, prompt: str) -> None:
         from rich.live import Live
 
+        has_cloud = bool(self.router.configured_cloud_providers())
+        compat_cfg = self.config.providers.get("openai_compatible")
+        has_compat = bool(compat_cfg and compat_cfg.enabled)
+        if not has_cloud and not has_compat and self.transport is None:
+            ollama_prov = self.registry.get("ollama")
+            ollama_ok = False
+            if ollama_prov is not None:
+                try:
+                    ollama_ok = (await ollama_prov.health_check()).healthy
+                except Exception:
+                    ollama_ok = False
+            if not ollama_ok:
+                self.ui.print_error(
+                    'No AI providers configured. Please run "/setup" to configure the providers to access.'
+                )
+                return
+
         start = time.monotonic()
         last_step_status: dict[int, str] = {}
         last_activity_role: str | None = None
