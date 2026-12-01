@@ -6,7 +6,16 @@ Repository: <https://github.com/azeroxche4ts/azerox-cli>
 
 ## Installation
 
-**Prerequisites:** Python **3.11+** and **Git**.
+### System Requirements
+
+| Requirement | Purpose | Linux | macOS | Windows |
+| --- | --- | --- | --- | --- |
+| **Python 3.11+** (`pip`, `venv`) | Core runtime | `sudo apt install python3 python3-pip python3-venv` (or distro pkg) | `brew install python@3.12` | [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.12` (check *"Add Python to PATH"*) |
+| **Git** | Clone, `/git`, `/skills install`, auto-updates | `sudo apt install git` | `xcode-select --install` or `brew install git` | [git-scm.com](https://git-scm.com/download/win) or `winget install Git.Git` |
+| **Tkinter** *(optional)* | Graphical `--setup` / `/keys gui` window | `sudo apt install python3-tk` | `brew install python-tk@3.12` | Included in official Python installer (*tcl/tk* option) |
+| **Ollama** *(optional)* | Local offline AI models | `curl -fsSL https://ollama.com/install.sh \| sh` | `brew install ollama` or [ollama.com](https://ollama.com) | [ollama.com](https://ollama.com) or `winget install Ollama.Ollama` |
+
+> **Note:** Python package dependencies (`click`, `rich`, `prompt-toolkit`, `pydantic`, `pydantic-settings`, `httpx`, `cryptography`, `pyyaml`, `aiosqlite`) are installed automatically by `install.sh` or `pip` / `pipx`.
 
 ### Linux
 
