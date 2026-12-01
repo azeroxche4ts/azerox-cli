@@ -104,7 +104,7 @@ def test_orchestrator_and_slash_commands(tmp_path: Path) -> None:
         assert await app.handle_input("/undo") is True  # reverts export
         assert await app.handle_input("/undo") is True  # reverts app.py
         assert not (tmp_path / "app.py").exists()
-        assert await app.handle_input("/cost") is True
+        assert await app.handle_input("/usage") is True
         assert await app.handle_input("/history") is True
         assert await app.handle_input("/mode plan") is True
         assert app.config.execution_mode == ExecutionMode.PLAN

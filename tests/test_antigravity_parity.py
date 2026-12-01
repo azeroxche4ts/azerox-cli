@@ -359,7 +359,6 @@ def test_turn0_narration_nudges_execution_and_no_token_limit(tmp_path: Path) -> 
             transport=httpx.MockTransport(handler),
         )
         await app.initialize()
-        assert app.config.token_budget == 0
         app.approvals.mode = ExecutionMode.AUTONOMOUS
         agent = EngineerAgent(router=app.router, toolbox=app.toolbox)
         res = await agent.run("create globals.css")

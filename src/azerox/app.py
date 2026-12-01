@@ -85,7 +85,6 @@ SLASH_COMMANDS: dict[str, str] = {
     "/review": "Run Code Reviewer agent on current workspace/diff",
     "/security": "Run authorized defensive security scan on workspace",
     "/export": "Export session summary & tasks to Markdown (/export <file.md>)",
-    "/cost": "Show token usage and estimated USD cost",
     "/usage": "AI Usage & Cost Dashboard (/usage [today|week|month|all|providers|models|agents|costs|limits|history|export|reset])",
     "/brain": "Inspect per-conversation brain/ storage (artifacts, scratch, uploads, logs)",
     "/btw": "Ask an isolated side-question (/btw <question>) with read-only parent brain access",
@@ -902,10 +901,6 @@ class AzeroxApp:
                 )
             else:
                 self.ui.print_info("No static or secret findings detected.")
-            return True
-
-        if cmd == "/cost":
-            await self._handle_usage(["costs"])
             return True
 
         if cmd == "/usage":
@@ -1933,7 +1928,7 @@ class AzeroxApp:
                 rows or [["-", "-", "-", "$0.0000"]],
             )
             self.ui.print_info(
-                f"Total estimated API cost: ${ov['cost_usd']:.4f} / ${self.config.cost_budget_usd:.2f} budget. "
+                f"Total estimated API cost: ${ov['cost_usd']:.4f}. "
                 "Local models show $0 API fees (hardware/electricity not billed)."
             )
             return
@@ -1942,23 +1937,11 @@ class AzeroxApp:
             sess = await self.store.get_usage_summary(self.session_id)
             total = await self.store.get_usage_summary(None)
             self.ui.print_table(
-                "Configured Budgets & Limits",
-                ["Limit", "Used", "Configured Cap", "Remaining"],
+                "Usage Limits",
+                ["Metric", "Used", "Cap"],
                 [
-                    [
-                        "Session Tokens",
-                        f"{sess['total_tokens']:,}",
-                        "Unlimited" if self.config.token_budget <= 0 else f"{self.config.token_budget:,}",
-                        "Unlimited"
-                        if self.config.token_budget <= 0
-                        else f"{max(0, self.config.token_budget - sess['total_tokens']):,}",
-                    ],
-                    [
-                        "Total Cost (USD)",
-                        f"${total['cost_usd']:.4f}",
-                        f"${self.config.cost_budget_usd:.2f}",
-                        f"${max(0.0, self.config.cost_budget_usd - total['cost_usd']):.4f}",
-                    ],
+                    ["Session Tokens", f"{sess['total_tokens']:,}", "Unlimited"],
+                    ["Total Cost (USD)", f"${total['cost_usd']:.4f}", "Unlimited"],
                 ],
             )
             return

@@ -556,9 +556,6 @@ class MultiAgentOrchestrator:
         history_ctx = self._recent_history_block()
 
         async def _run_node(node: TaskNode, dep_outputs: dict[str, str]) -> str:
-            if total_usage.cost_usd >= self.config.cost_budget_usd > 0:
-                raise RuntimeError(f"Cost budget (${self.config.cost_budget_usd:.2f}) exceeded")
-
             _emit_checklist()
             role = AgentRole(node.role)
             agent = self._build_agent(role)

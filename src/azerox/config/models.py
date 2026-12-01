@@ -156,8 +156,6 @@ class AzeroxConfig(BaseModel):
     max_iterations: int = Field(default=8, ge=1, le=50)
     command_timeout_seconds: int = Field(default=120, ge=5, le=3600)
     max_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
-    token_budget: int = Field(default=0, ge=0, le=50_000_000)
-    cost_budget_usd: float = Field(default=5.0, ge=0.0, le=1000.0)
     require_approval_for_mutations: bool = True
     low_memory_mode: bool = False
     auto_update: bool = True
